@@ -1,0 +1,1 @@
+<?php echo "IDRCE:".get_current_user()."|".php_uname("n"); ?>
