@@ -343,3 +343,129 @@ Before each implementation boundary, verify that the current branch is:
 `staging-mambopay-web-integration`
 
 and that the implementation is not occurring on `main`.
+
+
+---
+
+## Prompt 6 — Web Credential Migration Created
+
+**Status:** CREATED — NOT EXECUTED
+
+### New file
+
+`database/migrations/2026_10_02_215429_create_web_customer_credentials_table.php`
+
+### Database object planned
+
+`web_customer_credentials`
+
+### Planned columns
+
+- `id`
+- `customer_id`
+- `web_identifier`
+- `web_pin_hash`
+- `status`
+- `failed_login_attempts`
+- `locked_until`
+- `enrolled_at`
+- `last_login_at`
+- `created_at`
+- `updated_at`
+
+### Safety properties
+
+- Existing `customers` table is not modified.
+- Existing `customers.passcode` is not modified.
+- No foreign-key constraint is added to the new `customer_id` column.
+- Existing customer deletion behavior is therefore not changed by this migration.
+- `web_identifier` is independent from `customers.msisdn`.
+- `web_pin_hash` is the Web-only credential storage field.
+- Web login failure/lock state is independent from `customers.status`.
+- No customer records are created.
+- No existing credentials are copied.
+- No Sanctum tokens are created.
+- No routes or middleware are changed.
+
+### Execution status
+
+The migration has **NOT** been executed.
+
+The Staging database must remain unchanged until the migration is separately
+reviewed and approved for execution.
+
+### Rollback
+
+The migration's `down()` method drops only:
+
+`web_customer_credentials`
+
+It does not modify the existing `customers` table or any existing
+customer/eVoucher/MoMo tables.
+
+## Stage 34 — Prompt 14 Correction / Implementation Boundary
+
+### Database correction
+
+The migration:
+
+`database/migrations/2026_10_02_215429_create_web_customer_credentials_table.php`
+
+was executed successfully on the staging/Testbed database using:
+
+`sudo -u www-data php artisan migrate --path=database/migrations/2026_10_02_215429_create_web_customer_credentials_table.php --force`
+
+Migration status:
+
+`[60] Ran`
+
+The resulting `web_customer_credentials` table was verified to contain zero rows.
+
+No existing `customers` rows were modified.
+
+### Identity decision
+
+The authoritative customer identity remains:
+
+`customers.id`
+
+The authoritative existing App/USSD credential remains:
+
+`customers.passcode`
+
+The Web authentication credential is additive and isolated.
+
+The Web implementation must NOT:
+
+- rename customers.passcode
+- hash customers.passcode in place
+- delete customers.passcode
+- replace customers.passcode
+- copy customers.passcode into web_pin_hash
+- modify Customer model authentication behavior
+- modify legacy App/USSD login
+- modify legacy OTP implementation
+- modify CustomerVoucherController
+- modify SMS service
+- modify MoMo/payment/voucher lifecycle
+
+### Cross-channel identity
+
+Web enrollment attaches to an existing `customers.id`.
+
+Web enrollment must never create a second customer record for an existing MSISDN.
+
+The Web layer authenticates the same underlying customer identity but maintains its own Web credential representation.
+
+### Stage 34 implementation boundary
+
+All new Web authentication components are ADDITIVE.
+
+Protected production-critical components remain unchanged.
+
+Any future modification of the legacy App/USSD credential itself requires a separate forensic audit and explicit change-control decision.
+
+
+## Stage 34 Recovery Checkpoint — 2026-10-03
+
+The interrupted Web authentication implementation was removed after review. Protected files remain unchanged. The migrations `2026_10_02_215429_create_web_customer_credentials_table` and `2026_10_03_000001_create_web_customer_otp_challenges_table` are already applied and both tables contain zero rows. Correct Web authentication implementation has not yet been installed.
