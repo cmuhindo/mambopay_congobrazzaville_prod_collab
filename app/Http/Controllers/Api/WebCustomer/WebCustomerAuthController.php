@@ -91,7 +91,7 @@ class WebCustomerAuthController extends Controller
             'verification_token' => ['required', 'string', 'size:64'],
             'first_name' => ['required', 'string', 'max:100'],
             'last_name' => ['required', 'string', 'max:100'],
-            'gender' => ['nullable', 'string', 'in:male,female'],
+            'gender' => ['nullable', 'string', 'in:male,female,other'],
             'date_of_birth' => ['nullable', 'date_format:Y-m-d', 'before:today'],
             'pin' => [...$this->newPinRules(), 'confirmed'],
         ], fn (array $input) => WebCustomerAuthResponse::success(
