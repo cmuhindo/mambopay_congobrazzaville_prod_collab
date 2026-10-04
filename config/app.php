@@ -170,6 +170,7 @@ return [
         App\Providers\RouteServiceProvider::class,
         App\Providers\WebCustomerAuthServiceProvider::class,
         App\Providers\WebAdminAuthServiceProvider::class,
+        App\Providers\WebAdminReportingServiceProvider::class,
     ])->toArray(),
 
     /*
