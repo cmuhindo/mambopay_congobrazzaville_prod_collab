@@ -100,7 +100,7 @@ class CustomerDashboardVoucherResource extends JsonResource
                 return $this->merchant;
             }
 
-            return null;
+            return Merchant::find($expectedId);
         }
 
         if ($this->relationLoaded('outlet')
