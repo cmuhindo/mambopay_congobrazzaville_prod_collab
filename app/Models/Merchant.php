@@ -33,6 +33,28 @@ class Merchant extends Model
         'password',
     ];
 
+    public function logoUrl(): ?string
+    {
+        if (empty($this->logo_url)) {
+            return null;
+        }
+
+        if (filter_var($this->logo_url, FILTER_VALIDATE_URL)) {
+            return $this->logo_url;
+        }
+
+        return asset('storage/' . ltrim($this->logo_url, '/'));
+    }
+
+    public function displayCategoryName(): ?string
+    {
+        if (is_string($this->category_name) && trim($this->category_name) !== '') {
+            return trim($this->category_name);
+        }
+
+        return $this->vouchercategory?->category_name;
+    }
+
     public function vouchercategory()
     {
         return $this->belongsTo(VoucherCategory::class, 'category_id');

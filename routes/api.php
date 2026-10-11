@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\V1\VoucherRedemptionController;
 use App\Http\Controllers\Api\V1\CustomerVoucherController;
 use App\Http\Controllers\Api\V1\AgentController;
 use App\Http\Controllers\Api\V1\MerchantPayoutController;
+use App\Http\Controllers\Api\V1\VoucherValidityController;
 use App\Models\AppAdvert;
 use App\Models\AppEvent;
 use App\Http\Controllers\MobileMoneyController;
@@ -213,7 +214,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::apiResource('voucher', VoucherController::class);
         Route::apiResource('customer', CustomerController::class);
         Route::apiResource('voucher-category', VoucherCategoryController::class);
+        Route::apiResource('voucher-validity', VoucherValidityController::class)            ->only(['index', 'show', 'store', 'update']);
         Route::apiResource('merchant', MerchantController::class);
+        Route::post('merchant/{id}/logo', [MerchantController::class, 'uploadLogo']);
         Route::apiResource('voucher-redemption', VoucherRedemptionController::class);
         Route::apiResource('customer-voucher', CustomerVoucherController::class);
         Route::apiResource('agent', AgentController::class);

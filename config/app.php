@@ -167,10 +167,12 @@ return [
         App\Providers\AuthServiceProvider::class,
         // App\Providers\BroadcastServiceProvider::class,
         App\Providers\EventServiceProvider::class,
+        App\Providers\WebCustomerCommercialServiceProvider::class,
         App\Providers\RouteServiceProvider::class,
         App\Providers\WebCustomerAuthServiceProvider::class,
         App\Providers\WebAdminAuthServiceProvider::class,
         App\Providers\WebAdminReportingServiceProvider::class,
+        App\Providers\WebAdminCommercialServiceProvider::class,
     ])->toArray(),
 
     /*

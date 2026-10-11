@@ -62,8 +62,9 @@ class AuthenticateWebCustomerToken
         $credential->withAccessToken($token);
         $credential->setRelation('customer', $customer);
 
-        $request->setUserResolver(fn () => $credential);
+        $request->setUserResolver(fn () => $customer);
         $request->attributes->set(self::CUSTOMER_ATTRIBUTE, $customer);
+        $request->attributes->set('web_customer_credential', $credential);
 
         return $next($request);
     }

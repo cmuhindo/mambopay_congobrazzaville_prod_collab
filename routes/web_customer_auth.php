@@ -30,6 +30,7 @@ Route::prefix('v1/customer/auth')->group(function () {
 
     Route::middleware(AuthenticateWebCustomerToken::class)->group(function () {
         Route::get('me', [WebCustomerAuthController::class, 'me']);
+        Route::put('profile', [WebCustomerAuthController::class, 'updateProfile']);
         Route::post('logout', [WebCustomerAuthController::class, 'logout']);
         Route::post('pin/change', [WebCustomerAuthController::class, 'changePin'])
             ->middleware('throttle:web-customer-pin-change');

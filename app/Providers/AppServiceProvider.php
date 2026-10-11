@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Contracts\VoucherMessageTranslator;
+use App\Services\Translation\NullVoucherMessageTranslator;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
@@ -18,6 +20,11 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(SmsService::class, function ($app) {
             return new SmsService();
         });
+
+        $this->app->singleton(
+            VoucherMessageTranslator::class,
+            fn () => new NullVoucherMessageTranslator()
+        );
         
     }
 

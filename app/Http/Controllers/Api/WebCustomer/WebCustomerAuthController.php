@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\WebCustomer;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\AuthenticateWebCustomerToken;
 use App\Http\Responses\WebCustomerAuthResponse;
+use App\Models\Customer;
 use App\Models\WebCustomerCredential;
 use App\Services\WebCustomerAuth\WebCustomerAuthException;
 use App\Services\WebCustomerAuth\WebCustomerAuthService;
@@ -40,7 +41,10 @@ class WebCustomerAuthController extends Controller
     public function me(Request $request): JsonResponse
     {
         /** @var WebCustomerCredential $credential */
-        $credential = $request->user();
+        $credential = $request->attributes->get('web_customer_credential');
+        if (! $credential instanceof WebCustomerCredential) {
+            abort(401);
+        }
         $customer = $request->attributes->get(AuthenticateWebCustomerToken::CUSTOMER_ATTRIBUTE);
 
         return WebCustomerAuthResponse::success([
@@ -52,9 +56,53 @@ class WebCustomerAuthController extends Controller
         ], 'OK');
     }
 
+    public function updateProfile(Request $request): JsonResponse
+    {
+        return $this->handle($request, [
+            'gender' => [
+                'sometimes',
+                'nullable',
+                'string',
+                'in:male,female,other',
+            ],
+            'date_of_birth' => [
+                'sometimes',
+                'nullable',
+                'date_format:Y-m-d',
+                'before:today',
+            ],
+        ], function (array $input) use ($request) {
+            $customer = $request->attributes->get(
+                AuthenticateWebCustomerToken::CUSTOMER_ATTRIBUTE
+            );
+
+            if (! $customer instanceof Customer) {
+                abort(401);
+            }
+
+            // Only validated gender/date_of_birth fields may be updated.
+            // Customer ownership comes from the authenticated token.
+            $customer->forceFill($input)->save();
+
+            return WebCustomerAuthResponse::success(
+                [
+                    'customer' => $this->auth->presentCustomer(
+                        $customer->refresh()
+                    ),
+                ],
+                'Profile updated successfully.'
+            );
+        });
+    }
+
     public function logout(Request $request): JsonResponse
     {
-        $this->auth->logout($request->user());
+        $credential = $request->attributes->get('web_customer_credential');
+        if (! $credential instanceof WebCustomerCredential) {
+            abort(401);
+        }
+
+        $this->auth->logout($credential);
 
         return WebCustomerAuthResponse::success(null, 'Signed out successfully.');
     }
@@ -107,7 +155,12 @@ class WebCustomerAuthController extends Controller
             'current_pin' => $this->loginPinRules(),
             'new_pin' => [...$this->newPinRules(), 'confirmed'],
         ], function (array $input) use ($request) {
-            $this->auth->changePin($request->user(), $input['current_pin'], $input['new_pin']);
+            $credential = $request->attributes->get('web_customer_credential');
+            if (! $credential instanceof WebCustomerCredential) {
+                abort(401);
+            }
+
+            $this->auth->changePin($credential, $input['current_pin'], $input['new_pin']);
 
             return WebCustomerAuthResponse::success(null, 'PIN changed. Please sign in again.');
         });
