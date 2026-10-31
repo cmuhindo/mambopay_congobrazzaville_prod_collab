@@ -15,6 +15,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->bind(
+            \App\Services\Bulk\BulkCollectionPort::class,
+            \App\Services\Bulk\MtnBulkCollectionPort::class
+        );
         Schema::defaultStringLength(191);
 
         $this->app->singleton(SmsService::class, function ($app) {

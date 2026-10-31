@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\BulkTemplateField;
 use App\Models\BulkTemplateVersion;
+use App\Models\Merchant;
+use App\Support\BulkMerchantEligibility;
 use App\Support\BulkTemplateWorkbook;
 use App\Support\CustomerCatalogueQuery;
 use Illuminate\Support\Facades\DB;
@@ -24,10 +26,11 @@ class BulkTemplateService
     private const SYSTEM = [
         ['field_key' => 'employee_name', 'label' => 'Employee Name', 'description' => 'Beneficiary name.', 'data_type' => 'text', 'is_required' => true, 'display_order' => 10],
         ['field_key' => 'employee_msisdn', 'label' => 'Employee MSISDN', 'description' => 'Beneficiary mobile number.', 'data_type' => 'text', 'is_required' => true, 'display_order' => 20],
-        ['field_key' => 'category_id', 'label' => 'Category', 'description' => 'Catalogue category identifier. Staging mapping is not verified.', 'data_type' => 'number', 'is_required' => true, 'display_order' => 30],
-        ['field_key' => 'validity_id', 'label' => 'Validity', 'description' => 'Validity identifier. Staging mapping is not verified.', 'data_type' => 'number', 'is_required' => true, 'display_order' => 40],
-        ['field_key' => 'amount', 'label' => 'Amount', 'description' => 'Face amount in whole XAF. Staging minimum is not verified.', 'data_type' => 'number', 'is_required' => true, 'display_order' => 50],
-        ['field_key' => 'personal_message', 'label' => 'Personal Message', 'description' => 'Optional note. Staging acceptance is not verified.', 'data_type' => 'text', 'is_required' => false, 'display_order' => 60],
+        ['field_key' => 'category_id', 'label' => 'Category', 'description' => 'Voucher category for this recipient. Choose the category name from the dropdown.', 'data_type' => 'text', 'is_required' => true, 'display_order' => 30],
+        ['field_key' => 'merchant_code', 'label' => 'Merchant', 'description' => 'Required merchant choice for this recipient. Choose Tous les marchands or one merchant eligible for the category on the same row.', 'data_type' => 'text', 'is_required' => true, 'display_order' => 40],
+        ['field_key' => 'validity_id', 'label' => 'Validity', 'description' => 'Validity for this recipient. Choose the validity name from the dropdown.', 'data_type' => 'text', 'is_required' => true, 'display_order' => 50],
+        ['field_key' => 'amount', 'label' => 'Amount', 'description' => 'Face amount in whole XAF. Staging minimum is not verified.', 'data_type' => 'number', 'is_required' => true, 'display_order' => 60],
+        ['field_key' => 'personal_message', 'label' => 'Personal Message', 'description' => 'Optional note. Staging acceptance is not verified.', 'data_type' => 'text', 'is_required' => false, 'display_order' => 70],
     ];
 
     public function active(): BulkTemplateVersion
@@ -62,9 +65,13 @@ class BulkTemplateService
     public function csv(): string
     {
         $version = $this->active();
-        $fields = $version->fields->where('is_active', true)->values();
+        $fields = $version->fields
+            ->where('is_active', true)
+            ->filter(static fn (BulkTemplateField $field): bool => ! in_array($field->field_key, BulkTemplateField::ORDER_LEVEL_KEYS, true))
+            ->sortBy(static fn (BulkTemplateField $field): int => BulkTemplateWorkbook::fillableRank($field->field_key, (int) $field->display_order))
+            ->values();
         [$categories, $validities] = $this->catalogue();
-        $header = $fields->pluck('field_key')->implode(',');
+        $header = $fields->map(fn (BulkTemplateField $field): string => $this->csvCell(BulkTemplateWorkbook::fillableHeader($field)))->implode(',');
         $example = $fields->map(fn (BulkTemplateField $field) => $this->csvCell($this->example($field, $categories, $validities)))->implode(',');
 
         return $header."\n".$example."\n";
@@ -80,6 +87,7 @@ class BulkTemplateService
             $version->fields,
             $categories,
             $validities,
+            $this->merchantCatalogue($categories),
             $merchantScopeNote,
         );
     }
@@ -119,6 +127,70 @@ class BulkTemplateService
         }
 
         return [$categories, $validities];
+    }
+
+    /**
+     * Merchants for the workbook lookup. Eligibility uses Merchant::hasVoucherCategory
+     * when the membership table exists, and the merchant's own category otherwise.
+     *
+     * @param  list<array{id: int, category_name: string, status: string}>  $categories
+     * @return list<array{merchant_id: int, merchant_code: string, merchant_name: string, status: string, eligible_category_ids: list<int>}>
+     */
+    public function merchantCatalogue(array $categories): array
+    {
+        if (! Schema::hasTable('merchants')) {
+            return [];
+        }
+
+        $hasCode = Schema::hasColumn('merchants', 'merchant_code');
+        $categoryIds = array_map(static fn (array $category): int => (int) $category['id'], $categories);
+        $pivot = Schema::hasTable('merchant_voucher_categories');
+        $rows = [];
+
+        foreach (Merchant::query()->orderBy('merchant_name')->orderBy('id')->get() as $merchant) {
+            $eligible = [];
+            foreach ($categoryIds as $categoryId) {
+                if ($this->merchantServesCategory($merchant, $categoryId, $pivot)) {
+                    $eligible[] = $categoryId;
+                }
+            }
+            $merchantId = (int) $merchant->id;
+            $rows[] = [
+                'merchant_id' => $merchantId,
+                'merchant_code' => self::workbookMerchantCode(
+                    $merchantId,
+                    $hasCode ? $merchant->merchant_code : null
+                ),
+                'merchant_name' => (string) $merchant->merchant_name,
+                'status' => (string) $merchant->status,
+                'eligible_category_ids' => $eligible,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Workbook-only merchant code. Never written back to merchants.
+     *
+     * Admin create/update prohibit assigning merchant_code, so many rows are
+     * blank. Use the persisted value when it is non-empty. Otherwise use the
+     * deterministic alias id:{merchants.id}, which always resolves to that
+     * primary key and does not invent a random or name-based code.
+     */
+    public static function workbookMerchantCode(int $merchantId, mixed $persistedCode): string
+    {
+        $code = trim((string) ($persistedCode ?? ''));
+        if ($code !== '') {
+            return $code;
+        }
+
+        return 'id:'.$merchantId;
+    }
+
+    private function merchantServesCategory(Merchant $merchant, int $categoryId, bool $pivot): bool
+    {
+        return BulkMerchantEligibility::serves($merchant, $categoryId);
     }
 
     /**
@@ -285,10 +357,12 @@ class BulkTemplateService
             return match ($field->field_key) {
                 'employee_name' => 'Amina Kasongo',
                 'employee_msisdn' => '+242066000001',
-                'category_id' => $categories === [] ? '' : (string) $categories[0]['id'],
-                'validity_id' => $validities === [] ? '' : (string) $validities[0]['id'],
+                'category_id' => $categories === [] ? '' : BulkTemplateWorkbook::choiceLabel((string) $categories[0]['category_name'], (int) $categories[0]['id'], array_map(static fn (array $category): string => (string) $category['category_name'], $categories)),
+                'merchant_code' => BulkTemplateWorkbook::ALL_MERCHANTS,
+                'validity_id' => $validities === [] ? '' : BulkTemplateWorkbook::choiceLabel((string) $validities[0]['validity_name'], (int) $validities[0]['id'], array_map(static fn (array $validity): string => (string) $validity['validity_name'], $validities)),
                 'amount' => '5000',
-                default => 'Thank you',
+                'personal_message' => 'Thank you',
+                default => '',
             };
         }
 

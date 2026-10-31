@@ -37,6 +37,10 @@ class Kernel extends ConsoleKernel {
         //$schedule->call(new \App\Cronjobs\YearlyMaintenanceFeePosting)->hourly();
 
         $schedule->job(new \App\Jobs\RetireOldVouchersJob())->dailyAt('00:30'); //retires vouchers older than one year just after midnight
+        $schedule->command('bulk-voucher-sms:recover-queued')
+            ->everyMinute()
+            ->withoutOverlapping(5)
+            ->timezone('Africa/Brazzaville');
     }
 
     /**

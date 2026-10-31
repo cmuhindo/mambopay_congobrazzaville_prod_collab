@@ -24,6 +24,7 @@ use App\Support\CustomerPurchaseAuthorizer;
 use App\Support\MsisdnMask;
 use App\Support\WebCustomerPurchaseEnvelope;
 use App\Support\WebCustomerPurchaseFee;
+use App\Support\XafAmount;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -89,9 +90,12 @@ class CustomerPurchaseWebController extends Controller
             $request
         );
 
-        $body = CustomerPurchaseResource::collection(
-            $page->getCollection()
-        )->resolve($request);
+        $body = $this->isWebCustomer($request)
+            ? $page->getCollection()
+                ->map(fn (CustomerVoucher $voucher) => $this->webPurchaseBody($voucher, $request))
+                ->values()
+                ->all()
+            : CustomerPurchaseResource::collection($page->getCollection())->resolve($request);
 
         return RestApi::success(
             $body,
@@ -114,7 +118,9 @@ class CustomerPurchaseWebController extends Controller
             return RestApi::error('Purchase not found', 404, 'NOT_FOUND');
         }
 
-        $body = (new CustomerPurchaseResource($purchase))->resolve($request);
+        $body = $this->isWebCustomer($request)
+            ? $this->webPurchaseBody($purchase, $request)
+            : (new CustomerPurchaseResource($purchase))->resolve($request);
 
         return RestApi::success($body, 'Purchase details');
     }
@@ -244,10 +250,7 @@ class CustomerPurchaseWebController extends Controller
             return RestApi::error('Purchase could not be completed.', 500, 'SERVER_ERROR');
         }
 
-        $body = (new CustomerPurchaseResource($voucher))->resolve(request());
-        $amount = (int) $validated['amount'];
-        $body['purchase_fee'] = WebCustomerPurchaseFee::totalFees($amount);
-        $body['collection_amount'] = WebCustomerPurchaseFee::collectionAmount($amount);
+        $body = $this->webPurchaseBody($voucher, request());
 
         return RestApi::success($body, 'Collection initiated', 201);
     }
@@ -281,7 +284,7 @@ class CustomerPurchaseWebController extends Controller
         }
 
         $cancelled = $purchase->fresh() ?? $purchase;
-        $body = (new CustomerPurchaseResource($cancelled))->resolve(request());
+        $body = $this->webPurchaseBody($cancelled, request());
 
         return RestApi::success($body, 'Voucher cancelled', 201);
     }
@@ -302,6 +305,26 @@ class CustomerPurchaseWebController extends Controller
             'personal_message' => $validated['personal_message'] ?? null,
             'sender_msisdn' => CongoMsisdn::canonical((string) $customer->msisdn),
         ];
+    }
+
+    /**
+     * Web presentation only. The stored voucher, including wallet_collection_fees
+     * and total_fees, is not written. Non-web callers keep CustomerPurchaseResource.
+     *
+     * @return array<string, mixed>
+     */
+    private function webPurchaseBody(CustomerVoucher $voucher, Request $request): array
+    {
+        $body = (new CustomerPurchaseResource($voucher))->resolve($request);
+        $face = XafAmount::wholeUnits($voucher->amount);
+        if ($face === null) {
+            return $body;
+        }
+
+        $body['purchase_fee'] = WebCustomerPurchaseFee::totalFees($face);
+        $body['collection_amount'] = WebCustomerPurchaseFee::collectionAmount($face);
+
+        return $body;
     }
 
     private function isWebCustomer(Request $request): bool

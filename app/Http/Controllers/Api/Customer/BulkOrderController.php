@@ -56,6 +56,11 @@ class BulkOrderController extends Controller
         );
     }
 
+    public function validateOrder(StoreBulkOrderRequest $request, BulkOrderService $orders): JsonResponse
+    {
+        return $this->validateUpload($request, $orders);
+    }
+
     public function validateUpload(StoreBulkOrderRequest $request, BulkOrderService $orders): JsonResponse
     {
         $customer = $this->authenticatedCustomer($request);

@@ -53,6 +53,7 @@ class BulkOrder extends Model
         'orchestration_state',
         'merchant_scope',
         'merchant_id',
+        'category_id',
         'logical_upload_fingerprint',
         'logical_fingerprint_slot',
     ];
@@ -65,6 +66,11 @@ class BulkOrder extends Model
     public function merchant(): BelongsTo
     {
         return $this->belongsTo(Merchant::class);
+    }
+
+    public function category(): BelongsTo
+    {
+        return $this->belongsTo(VoucherCategory::class, 'category_id');
     }
 
     public function items(): HasMany

@@ -24,10 +24,22 @@ class BulkOrderResource extends JsonResource
             ];
         }
 
+        $category = null;
+        $categoryId = $this->category_id !== null ? (int) $this->category_id : null;
+        if ($this->relationLoaded('category') && $this->category !== null) {
+            $category = [
+                'id' => (int) $this->category->id,
+                'category_name' => $this->category->category_name,
+            ];
+            $categoryId = (int) $this->category->id;
+        }
+
         return $this->withRecipientItems([
             'id' => $this->id,
             'client_reference' => $this->client_reference,
             'orchestration_state' => $this->orchestration_state,
+            'category_id' => $categoryId,
+            'category' => $category,
             'merchant_scope' => $scope,
             'merchant' => $merchant,
             'counts' => $this->derivedCounts(),

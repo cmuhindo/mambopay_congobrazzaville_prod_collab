@@ -23,13 +23,13 @@ final class BulkOrderFingerprint
      */
     public static function item(array $item): string
     {
-        return self::hash([
+        return self::hash(self::withRowMerchant([
             'employee_msisdn' => $item['employee_msisdn'],
             'category_id' => $item['category_id'],
             'validity_id' => $item['validity_id'],
             'requested_amount' => $item['requested_amount'],
             'personal_message' => $item['personal_message'],
-        ]);
+        ], $item));
     }
 
     /**
@@ -47,7 +47,7 @@ final class BulkOrderFingerprint
 
         $payload = [
             'client_reference' => $clientReference ?? '',
-            'items' => array_map(static fn (array $item): array => [
+            'items' => array_map(static fn (array $item): array => self::withRowMerchant([
                 'employee_name' => $item['employee_name'],
                 'employee_msisdn' => $item['employee_msisdn'],
                 'category_id' => $item['category_id'],
@@ -55,7 +55,7 @@ final class BulkOrderFingerprint
                 'requested_amount' => $item['requested_amount'],
                 'personal_message' => $item['personal_message'],
                 'custom_fields' => $item['custom_fields'] ?? [],
-            ], $lines),
+            ], $item), $lines),
         ];
         $payload['merchant_scope'] = $merchantScope === 'SPECIFIC' ? 'SPECIFIC' : 'ALL';
         $payload['merchant_id'] = $merchantScope === 'SPECIFIC' ? $merchantId : null;
@@ -122,7 +122,7 @@ final class BulkOrderFingerprint
             $custom = is_array($decoded) ? $decoded : [];
         }
 
-        return [
+        return self::withRowMerchant([
             'employee_name' => trim((string) ($item['employee_name'] ?? '')),
             'employee_msisdn' => $canonical !== '' ? $canonical : $rawMsisdn,
             'category_id' => (int) ($item['category_id'] ?? 0),
@@ -130,7 +130,29 @@ final class BulkOrderFingerprint
             'requested_amount' => self::canonicalAmount($amount),
             'personal_message' => is_string($message) ? trim($message) : '',
             'custom_fields' => self::canonicalCustomFields(is_array($custom) ? $custom : [], $customFieldTypes),
-        ];
+        ], $item);
+    }
+
+    /**
+     * Row merchant identity is part of the hash only when the client named a
+     * merchant for that row. Inherited order coverage keeps the previous
+     * payload so an old upload remains the same logical duplicate.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $item
+     * @return array<string, mixed>
+     */
+    private static function withRowMerchant(array $payload, array $item): array
+    {
+        if (empty($item['merchant_explicit'])) {
+            return $payload;
+        }
+
+        $scope = ($item['merchant_scope'] ?? '') === 'SPECIFIC' ? 'SPECIFIC' : 'ALL';
+        $payload['merchant_scope'] = $scope;
+        $payload['merchant_id'] = $scope === 'SPECIFIC' ? (int) ($item['merchant_id'] ?? 0) : null;
+
+        return $payload;
     }
 
     /**

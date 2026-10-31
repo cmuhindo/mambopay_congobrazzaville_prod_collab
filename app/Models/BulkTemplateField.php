@@ -29,9 +29,20 @@ class BulkTemplateField extends Model
         'employee_name',
         'employee_msisdn',
         'category_id',
+        'merchant_code',
         'validity_id',
         'amount',
         'personal_message',
+    ];
+
+    /**
+     * Coverage controls that are not employee-row columns. category_id and
+     * merchant_code are per recipient. merchant_scope and merchant_id stay
+     * reserved so a custom field cannot reuse them.
+     */
+    public const ORDER_LEVEL_KEYS = [
+        'merchant_scope',
+        'merchant_id',
     ];
 
     protected $fillable = [

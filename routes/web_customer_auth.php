@@ -36,3 +36,26 @@ Route::prefix('v1/customer/auth')->group(function () {
             ->middleware('throttle:web-customer-pin-change');
     });
 });
+
+/*
+ * Additive web-customer voucher top-up API.
+ * Uses the existing web-customer bearer-token authentication.
+ */
+Route::prefix('v1/customer')
+    ->middleware(AuthenticateWebCustomerToken::class)
+    ->group(function () {
+        Route::get(
+            'vouchers/{voucherId}/topups',
+            [\App\Http\Controllers\Api\WebCustomer\CustomerVoucherTopupController::class, 'index']
+        );
+
+        Route::post(
+            'vouchers/{voucherId}/topups',
+            [\App\Http\Controllers\Api\WebCustomer\CustomerVoucherTopupController::class, 'store']
+        )->middleware('throttle:60,1');
+
+        Route::get(
+            'vouchers/{voucherId}/topups/{reference}',
+            [\App\Http\Controllers\Api\WebCustomer\CustomerVoucherTopupController::class, 'show']
+        );
+    });

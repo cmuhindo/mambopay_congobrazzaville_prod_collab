@@ -69,5 +69,7 @@ class Kernel extends HttpKernel {
         'customer'         => \App\Http\Middleware\Customer::class,
         'demo'             => \App\Http\Middleware\Demo::class,
         'optionalAuth' => \App\Http\Middleware\OptionalAuth::class,
+        'sanctum.active' => \App\Http\Middleware\SanctumActive::class,
+        'sanctum.admin' => \App\Http\Middleware\SanctumAdmin::class,
     ];
 }

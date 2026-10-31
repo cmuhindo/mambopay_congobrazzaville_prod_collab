@@ -246,7 +246,15 @@ final class WebCustomerAuthService
 
     public function presentCustomer(Customer $customer): array
     {
+        // Both login and /auth/me use this serializer. Load the account
+        // classification without changing the customer's entitlement.
+        $customer->loadMissing('entitlement');
         $dateOfBirth = $customer->getAttribute('date_of_birth');
+
+        $entitlement = $customer->entitlement;
+        $accountType = $entitlement?->account_type;
+        $enabled = (bool) ($entitlement?->bulk_purchase_enabled ?? false);
+        $bulkStatus = $entitlement?->bulk_purchase_status;
 
         return [
             'id' => (int) $customer->getKey(),
@@ -254,9 +262,19 @@ final class WebCustomerAuthService
             'first_name' => $customer->getAttribute('first_name'),
             'last_name' => $customer->getAttribute('last_name'),
             'gender' => $customer->getAttribute('gender'),
-            'date_of_birth' => $dateOfBirth instanceof DateTimeInterface ? $dateOfBirth->format('Y-m-d') : $dateOfBirth,
+            'date_of_birth' => $dateOfBirth instanceof DateTimeInterface
+                ? $dateOfBirth->format('Y-m-d')
+                : $dateOfBirth,
             'status' => $customer->getAttribute('status'),
             'user_type' => $customer->getAttribute('user_type'),
+            'bulk_purchase' => [
+                'account_type' => $accountType,
+                'enabled' => $enabled,
+                'status' => $bulkStatus,
+                'eligible' => $accountType === 'corporate'
+                    && $enabled
+                    && $bulkStatus === 'active',
+            ],
         ];
     }
 

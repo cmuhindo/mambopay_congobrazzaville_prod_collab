@@ -11,6 +11,7 @@ use App\Models\Customer;
 use App\Models\CustomerVoucher;
 use App\Models\Merchant;
 use App\Models\voucherValidity;
+use App\Support\BulkMerchantEligibility;
 use App\Support\BulkOrderFingerprint;
 use App\Support\CongoMsisdn;
 use App\Support\CustomerCatalogueQuery;
@@ -36,14 +37,16 @@ class BulkOrderService
     public function place(Customer $customer, ?string $idempotencyKey, array $input): JsonResponse
     {
         $this->assertValidKey($idempotencyKey);
-        $lines = $this->normalizeItems($input['items']);
+        $prepared = $this->prepareLines($input);
+        $lines = $prepared['lines'];
+        $categoryId = $prepared['category_id'];
+        $merchant = $prepared['merchant'];
         $this->assertUniqueFingerprints($lines);
 
         $clientReference = $input['client_reference'] ?? null;
         $clientReference = is_string($clientReference) && trim($clientReference) !== ''
             ? trim($clientReference)
             : null;
-        $merchant = $this->resolveMerchantScope($input);
         $templateVersionId = $this->activeTemplateVersionId();
         $requestHash = BulkOrderFingerprint::request(
             $clientReference,
@@ -60,7 +63,7 @@ class BulkOrderService
         }
 
         try {
-            $order = DB::transaction(function () use ($customer, $idempotencyKey, $clientReference, $requestHash, $lines, $merchant, $templateVersionId, $logicalFingerprint) {
+            $order = DB::transaction(function () use ($customer, $idempotencyKey, $clientReference, $requestHash, $lines, $merchant, $categoryId, $templateVersionId, $logicalFingerprint) {
                 Customer::query()->whereKey($customer->id)->lockForUpdate()->first();
                 $raced = $this->findByKey($customer, (string) $idempotencyKey);
                 if ($raced !== null) {
@@ -107,6 +110,9 @@ class BulkOrderService
                     $orderAttributes['merchant_scope'] = $merchant['merchant_scope'];
                     $orderAttributes['merchant_id'] = $merchant['merchant_id'];
                 }
+                if (Schema::hasColumn('bulk_orders', 'category_id')) {
+                    $orderAttributes['category_id'] = $categoryId;
+                }
                 if ($logicalFingerprint !== null) {
                     $orderAttributes['logical_upload_fingerprint'] = $logicalFingerprint;
                     $orderAttributes['logical_fingerprint_slot'] = 0;
@@ -129,10 +135,15 @@ class BulkOrderService
                     if (Schema::hasColumn('bulk_order_items', 'custom_fields')) {
                         $itemAttributes['custom_fields'] = $line['custom_fields'] !== [] ? $line['custom_fields'] : null;
                     }
+                    if (Schema::hasColumn('bulk_order_items', 'merchant_scope')) {
+                        $itemAttributes['merchant_scope'] = $line['merchant_scope'] ?? null;
+                        $itemAttributes['merchant_id'] = $line['merchant_id'] ?? null;
+                        $itemAttributes['merchant_code'] = $line['merchant_code'] ?? null;
+                    }
                     $order->items()->create($itemAttributes);
                 }
 
-                return $order->load('items');
+                return $this->loadItemCatalogues($order);
             });
         } catch (DuplicateBulkOrderException $e) {
             return $this->duplicateResponse($e->order);
@@ -178,6 +189,9 @@ class BulkOrderService
         }
         if (Schema::hasColumn('bulk_orders', 'merchant_id')) {
             $query->with('merchant');
+        }
+        if (Schema::hasColumn('bulk_orders', 'category_id')) {
+            $query->with('category');
         }
         $paginator = $query
             ->orderByDesc('id')
@@ -274,6 +288,9 @@ class BulkOrderService
             ->with(['items.category', 'items.validity']);
         if (Schema::hasColumn('bulk_orders', 'merchant_id')) {
             $query->with('merchant');
+        }
+        if (Schema::hasColumn('bulk_orders', 'category_id')) {
+            $query->with('category');
         }
 
         return $query->first();
@@ -402,8 +419,9 @@ class BulkOrderService
      */
     public function validateLines(Customer $customer, array $input): JsonResponse
     {
-        $lines = $this->normalizeItems($input['items'] ?? []);
-        $merchant = $this->resolveMerchantScope($input);
+        $prepared = $this->prepareLines($input);
+        $lines = $prepared['lines'];
+        $merchant = $prepared['merchant'];
         $rows = app(IntendedVoucherIdentity::class)->assess(
             $customer,
             $merchant['merchant_scope'],
@@ -470,13 +488,27 @@ class BulkOrderService
         return $this->orderResponse($existing, $replayStatus, 'Bulk order replayed');
     }
 
+    private function loadItemCatalogues(BulkOrder $order): BulkOrder
+    {
+        $with = ['items'];
+        if (Schema::hasTable('voucher_categories')) {
+            $with[] = 'items.category';
+        }
+        if (Schema::hasTable('voucher_validities')) {
+            $with[] = 'items.validity';
+        }
+
+        return $order->load($with);
+    }
+
     private function orderResponse(BulkOrder $order, int $status, string $message): JsonResponse
     {
-        if (! $order->relationLoaded('items')) {
-            $order->load('items');
-        }
+        $this->loadItemCatalogues($order);
         if (Schema::hasColumn('bulk_orders', 'merchant_id') && ! $order->relationLoaded('merchant')) {
             $order->load('merchant');
+        }
+        if (Schema::hasColumn('bulk_orders', 'category_id') && ! $order->relationLoaded('category')) {
+            $order->load('category');
         }
 
         return RestApi::success(
@@ -484,6 +516,94 @@ class BulkOrderService
             $message,
             $status
         );
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @param  list<array<string, mixed>>  $lines
+     */
+    /**
+     * Normalize rows, fill a missing category from the order default, and
+     * resolve each row's merchant. Does not write an order.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array{lines: list<array<string, mixed>>, category_id: ?int, merchant: array{merchant_scope: string, merchant_id: ?int}}
+     */
+    private function prepareLines(array $input): array
+    {
+        $lines = $this->normalizeItems(is_array($input['items'] ?? null) ? $input['items'] : []);
+        $categoryId = $this->resolveCategoryId($input, $lines);
+        $lines = $this->applyOrderCategory($lines, $categoryId);
+        $merchant = $this->resolveMerchantScope($input);
+        $lines = $this->resolveRowMerchants($lines, $merchant);
+
+        return [
+            'lines' => $lines,
+            'category_id' => $categoryId,
+            'merchant' => $merchant,
+        ];
+    }
+
+    /**
+     * The order category is a default for rows that omit one. When every row
+     * names the same category, that value is stored on the order. A mixed
+     * order stores null because bulk_orders.category_id holds one value.
+     *
+     * @param  array<string, mixed>  $input
+     * @param  list<array<string, mixed>>  $lines
+     */
+    private function resolveCategoryId(array $input, array $lines): ?int
+    {
+        $raw = $input['category_id'] ?? null;
+        $orderCategory = is_numeric($raw) && (int) $raw > 0 ? (int) $raw : null;
+        if ($orderCategory !== null && CustomerCatalogueQuery::issuableCategory($orderCategory) === null) {
+            throw ValidationException::withMessages([
+                'category_id' => ['That category does not exist or is unavailable for voucher purchase.'],
+            ]);
+        }
+
+        $seen = [];
+        foreach ($lines as $index => $line) {
+            $rowCategory = (int) ($line['category_id'] ?? 0);
+            if ($rowCategory < 1) {
+                if ($orderCategory === null) {
+                    throw ValidationException::withMessages([
+                        'items.'.$index.'.category_id' => ['Each employee needs a category, or provide one category_id for the order.'],
+                    ]);
+                }
+
+                continue;
+            }
+            $seen[$rowCategory] = true;
+        }
+
+        if (count($seen) === 1) {
+            return (int) array_key_first($seen);
+        }
+
+        return $orderCategory !== null && $seen === [] ? $orderCategory : null;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $lines
+     * @return list<array<string, mixed>>
+     */
+    private function applyOrderCategory(array $lines, ?int $categoryId): array
+    {
+        $applied = [];
+        foreach ($lines as $index => $line) {
+            if ((int) ($line['category_id'] ?? 0) < 1) {
+                if ($categoryId === null) {
+                    throw ValidationException::withMessages([
+                        'items.'.$index.'.category_id' => ['Each employee needs a category, or provide one category_id for the order.'],
+                    ]);
+                }
+                $line['category_id'] = $categoryId;
+            }
+            $applied[] = $line;
+        }
+
+        return $applied;
     }
 
     /**
@@ -516,17 +636,123 @@ class BulkOrderService
             ]);
         }
 
-        $merchant = CustomerCatalogueQuery::selectableMerchants()->whereKey($merchantId)->first();
-        if (! $merchant instanceof Merchant) {
+        if (BulkMerchantEligibility::findActive($merchantId) === null) {
             throw ValidationException::withMessages([
-                'merchant_id' => ['That merchant does not exist or is unavailable.'],
+                'merchant_id' => ['That merchant does not exist or is inactive.'],
             ]);
         }
 
         return [
             'merchant_scope' => BulkOrder::SCOPE_SPECIFIC,
-            'merchant_id' => (int) $merchant->id,
+            'merchant_id' => $merchantId,
         ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $lines
+     * @param  array{merchant_scope: string, merchant_id: ?int}  $orderMerchant
+     * @return list<array<string, mixed>>
+     */
+    private function resolveRowMerchants(array $lines, array $orderMerchant): array
+    {
+        $resolved = [];
+        foreach ($lines as $index => $line) {
+            if (empty($line['merchant_explicit'])) {
+                $line['merchant_scope'] = $orderMerchant['merchant_scope'];
+                $line['merchant_id'] = $orderMerchant['merchant_id'];
+                $line['merchant_code'] = null;
+                if ($orderMerchant['merchant_scope'] === BulkOrder::SCOPE_SPECIFIC) {
+                    $this->assertRowMerchant(
+                        (int) $orderMerchant['merchant_id'],
+                        (int) $line['category_id'],
+                        $index,
+                        false
+                    );
+                }
+            } else {
+                $picked = $this->explicitMerchant($line, $index);
+                $line['merchant_scope'] = $picked['merchant_scope'];
+                $line['merchant_id'] = $picked['merchant_id'];
+                $line['merchant_code'] = $picked['merchant_code'];
+                if ($picked['merchant_scope'] === BulkOrder::SCOPE_SPECIFIC) {
+                    $this->assertRowMerchant(
+                        (int) $picked['merchant_id'],
+                        (int) $line['category_id'],
+                        $index,
+                        true
+                    );
+                }
+            }
+            $line['item_fingerprint'] = BulkOrderFingerprint::item($line);
+            $resolved[] = $line;
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * @param  array<string, mixed>  $line
+     * @return array{merchant_scope: string, merchant_id: ?int, merchant_code: ?string}
+     */
+    private function explicitMerchant(array $line, int $index): array
+    {
+        $scope = $line['merchant_scope'] ?? null;
+        $scope = is_string($scope) ? $scope : null;
+        $id = isset($line['merchant_id']) ? (int) $line['merchant_id'] : 0;
+        $code = isset($line['merchant_code']) ? trim((string) $line['merchant_code']) : '';
+        if (($scope === null || $scope === '') && ($id > 0 || $code !== '')) {
+            $scope = BulkOrder::SCOPE_SPECIFIC;
+        }
+        if ($scope !== BulkOrder::SCOPE_SPECIFIC) {
+            return [
+                'merchant_scope' => BulkOrder::SCOPE_ALL,
+                'merchant_id' => null,
+                'merchant_code' => null,
+            ];
+        }
+
+        $byId = $id > 0 ? Merchant::query()->whereKey($id)->first() : null;
+        $byCode = $code !== '' ? BulkMerchantEligibility::resolveCode($code) : null;
+        if ($byId instanceof Merchant && $byCode instanceof Merchant && (int) $byId->id !== (int) $byCode->id) {
+            throw ValidationException::withMessages([
+                'items.'.$index.'.merchant_code' => ['merchant_id and merchant_code do not refer to the same merchant.'],
+            ]);
+        }
+        $merchant = $byId instanceof Merchant ? $byId : $byCode;
+        if (! $merchant instanceof Merchant) {
+            throw ValidationException::withMessages([
+                'items.'.$index.'.merchant_id' => ['That merchant does not exist or is unavailable for the selected category.'],
+            ]);
+        }
+
+        $persisted = Schema::hasColumn('merchants', 'merchant_code')
+            ? trim((string) $merchant->merchant_code)
+            : '';
+
+        return [
+            'merchant_scope' => BulkOrder::SCOPE_SPECIFIC,
+            'merchant_id' => (int) $merchant->id,
+            'merchant_code' => $persisted !== '' ? $persisted : null,
+        ];
+    }
+
+    private function assertRowMerchant(int $merchantId, int $categoryId, int $index, bool $explicit): void
+    {
+        $merchant = Merchant::query()->whereKey($merchantId)->first();
+        $key = $explicit ? 'items.'.$index.'.merchant_id' : 'merchant_id';
+        if (! $merchant instanceof Merchant || $merchant->status !== 'active') {
+            throw ValidationException::withMessages([
+                $key => ['That merchant does not exist or is inactive.'],
+            ]);
+        }
+        if (! BulkMerchantEligibility::serves($merchant, $categoryId)) {
+            $message = 'That merchant does not exist or is unavailable for the selected category.';
+            $errors = [$key => [$message]];
+            if (! $explicit) {
+                $errors['items.'.$index.'.merchant_id'] = [$message];
+            }
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     private function assertValidKey(?string $key): void
@@ -556,13 +782,25 @@ class BulkOrderService
             $line = [
                 'employee_name' => trim((string) ($item['employee_name'] ?? '')),
                 'employee_msisdn' => $msisdn,
-                'category_id' => (int) $item['category_id'],
+                'category_id' => (int) ($item['category_id'] ?? 0),
                 'validity_id' => (int) $item['validity_id'],
                 'requested_amount' => (int) $item['amount'],
                 'personal_message' => $message,
                 'custom_fields' => is_array($custom) ? $custom : [],
+                'merchant_explicit' => false,
             ];
-            $line['item_fingerprint'] = BulkOrderFingerprint::item($line);
+            if (array_key_exists('merchant_scope', $item) && is_string($item['merchant_scope']) && trim($item['merchant_scope']) !== '') {
+                $line['merchant_scope'] = trim($item['merchant_scope']);
+                $line['merchant_explicit'] = true;
+            }
+            if (array_key_exists('merchant_id', $item) && $item['merchant_id'] !== null && $item['merchant_id'] !== '') {
+                $line['merchant_id'] = (int) $item['merchant_id'];
+                $line['merchant_explicit'] = true;
+            }
+            if (array_key_exists('merchant_code', $item) && is_string($item['merchant_code']) && trim($item['merchant_code']) !== '') {
+                $line['merchant_code'] = trim($item['merchant_code']);
+                $line['merchant_explicit'] = true;
+            }
             $lines[] = $line;
         }
 

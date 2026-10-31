@@ -102,7 +102,7 @@ class CorporateProfileController extends Controller
                 'account_type' => $customer->entitlement?->account_type,
                 'enabled' => (bool) $customer->entitlement?->bulk_purchase_enabled,
                 'status' => $customer->entitlement?->bulk_purchase_status,
-                'eligible' => \App\Support\CustomerBulkPurchaseAuthorizer::canPurchaseBulkVouchers($customer),
+                'eligible' => BulkPurchaseAuthorizer::decide($customer)["allowed"],
             ],
             'profile_completion' => $completion,
             'orders' => $counts,
@@ -139,6 +139,7 @@ class CorporateProfileController extends Controller
             'xlsx_base64' => base64_encode($templates->xlsx($this->merchantScopeNote($request))),
             'categories' => $categories,
             'validities' => $validities,
+            'merchants' => $templates->merchantCatalogue($categories),
             'fields' => \App\Http\Resources\BulkTemplateFieldResource::collection(
                 $version->fields->where('is_active', true)->values()
             )->resolve($request),
@@ -157,9 +158,18 @@ class CorporateProfileController extends Controller
         }
 
         $search = $request->query('search');
+        $categoryId = $request->query('category_id');
+        if (! is_numeric($categoryId) || (int) $categoryId < 1) {
+            return RestApi::error(
+                'category_id is required to list eligible merchants.',
+                422,
+                'VALIDATION_ERROR',
+                ['category_id' => ['A voucher category is required.']]
+            );
+        }
+        $merchants = CustomerCatalogueQuery::purchaseBrowseMerchants((int) $categoryId);
         $page = ApiPagination::paginate(
-            CustomerCatalogueQuery::selectableMerchants()
-                ->matchingSearch(is_string($search) ? $search : null),
+            $merchants->matchingSearch(is_string($search) ? $search : null),
             $request,
             'merchant_name'
         );
@@ -174,21 +184,39 @@ class CorporateProfileController extends Controller
 
     private function merchantScopeNote(Request $request): ?string
     {
+        $parts = [];
+        $categoryId = $request->query('category_id');
+        if (is_numeric($categoryId)) {
+            $category = \App\Support\CustomerCatalogueQuery::issuableCategory((int) $categoryId);
+            if ($category !== null) {
+                $parts[] = 'Category: '.$category->category_name;
+            }
+        }
+
         $scope = $request->query('merchant_scope');
         if ($scope === \App\Models\BulkOrder::SCOPE_ALL) {
-            return 'Merchant scope: All Merchants';
+            $parts[] = $parts === []
+                ? 'Merchant scope: All eligible merchants in this category'
+                : 'Merchant coverage: All eligible merchants in this category';
+        } elseif ($scope === \App\Models\BulkOrder::SCOPE_SPECIFIC) {
+            $merchantQuery = is_numeric($categoryId)
+                ? CustomerCatalogueQuery::purchaseBrowseMerchants((int) $categoryId)
+                : CustomerCatalogueQuery::selectableMerchants();
+            $merchant = $merchantQuery
+                ->whereKey((int) $request->query('merchant_id'))
+                ->first();
+            if ($merchant !== null) {
+                $parts[] = 'Merchant coverage: '.$merchant->merchant_name;
+            }
         }
-        if ($scope !== \App\Models\BulkOrder::SCOPE_SPECIFIC) {
-            return null;
-        }
-        $merchant = CustomerCatalogueQuery::selectableMerchants()
-            ->whereKey((int) $request->query('merchant_id'))
-            ->first();
-        if ($merchant === null) {
+
+        if ($parts === []) {
             return null;
         }
 
-        return 'Merchant scope: Specific Merchant — '.$merchant->merchant_name;
+        $parts[] = 'Each recipient row still chooses its own category, validity, and merchant. This note does not replace those choices.';
+
+        return implode('. ', $parts);
     }
 
     private function corporateCustomer(Request $request): Customer|JsonResponse

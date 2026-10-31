@@ -89,6 +89,10 @@ Route::middleware(AuthenticateCustomerPurchaseAccess::class)
             CustomerPurchaseWebController::class,
             'cancel',
         ])->whereNumber('id');
+        Route::post('vouchers/{id}/redemptions', [
+            \App\Http\Controllers\Api\Customer\CustomerRedemptionWebController::class,
+            'store',
+        ])->whereNumber('id')->middleware('throttle:pos-redeem');
     });
 
 /*
@@ -111,3 +115,47 @@ Route::middleware(\App\Http\Middleware\AuthenticateWebCustomerToken::class)
             'show',
         ])->whereNumber('id');
     });
+
+/*
+|--------------------------------------------------------------------------
+| Individual Customer Voucher Top-Up Web Adapter
+|--------------------------------------------------------------------------
+*/
+
+Route::middleware(\App\Http\Middleware\AuthenticateWebCustomerToken::class)
+    ->prefix('v1/customer')
+    ->group(function () {
+        Route::get('vouchers/{voucherId}/topups', [
+            \App\Http\Controllers\Api\WebCustomer\CustomerVoucherTopupController::class,
+            'index',
+        ])->whereNumber('voucherId');
+
+        Route::post('vouchers/{voucherId}/topups', [
+            \App\Http\Controllers\Api\WebCustomer\CustomerVoucherTopupController::class,
+            'store',
+        ])->whereNumber('voucherId');
+
+        Route::get('vouchers/{voucherId}/topups/{reference}', [
+            \App\Http\Controllers\Api\WebCustomer\CustomerVoucherTopupController::class,
+            'show',
+        ])->whereNumber('voucherId');
+    });
+
+/*
+|--------------------------------------------------------------------------
+| Corporate Bulk Order Payment
+|--------------------------------------------------------------------------
+*/
+\Illuminate\Support\Facades\Route::middleware(
+    \App\Http\Middleware\AuthenticateWebCustomerToken::class
+)->prefix('v1/customer')->group(function () {
+    \Illuminate\Support\Facades\Route::get(
+        'bulk-orders/{id}/payment',
+        [\App\Http\Controllers\Api\Customer\BulkOrderPaymentController::class, 'show']
+    )->whereNumber('id');
+
+    \Illuminate\Support\Facades\Route::post(
+        'bulk-orders/{id}/payment',
+        [\App\Http\Controllers\Api\Customer\BulkOrderPaymentController::class, 'store']
+    )->whereNumber('id')->middleware('throttle:10,1');
+});

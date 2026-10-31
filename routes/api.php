@@ -19,6 +19,12 @@ use App\Http\Controllers\DashboardController;
 use App\Models\ReferralMsisdn;
 use Illuminate\Support\Facades\DB;
 
+Route::middleware(\App\Http\Middleware\AuthenticateWebCustomerToken::class)
+    ->get('/v1/customer/agents/code/{agent_code}', [
+        \App\Http\Controllers\Api\V1\CustomerAgentCodeController::class,
+        'showByCode',
+    ]);
+
 
 Route::post('/depositfunds', [MobileMoneyController::class, 'depositMoMoFunds']);
 Route::post('/collectfunds', [MobileMoneyController::class, 'collectFunds']);
@@ -212,7 +218,17 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::group(['prefix' => 'v1', 'namespace' => 'App\Http\Controllers\Api\V1'], function() {
         Route::apiResource('voucher', VoucherController::class);
-        Route::apiResource('customer', CustomerController::class);
+                Route::middleware(['auth:sanctum', 'sanctum.active', 'sanctum.admin'])->group(function () {
+            Route::get('customer/{customer}/corporate-profile', [\App\Http\Controllers\Api\V1\AdminCorporateCustomerController::class, 'show']);
+            Route::put('customer/{customer}/corporate-profile', [\App\Http\Controllers\Api\V1\AdminCorporateCustomerController::class, 'update']);
+        });
+
+        Route::get('customer/corporate', [\App\Http\Controllers\Api\V1\AdminCorporateCustomerController::class, 'index']);
+        Route::post('customer/corporate', [\App\Http\Controllers\Api\V1\AdminCorporateCustomerController::class, 'store']);
+        Route::get('customer/corporate/{customer}', [\App\Http\Controllers\Api\V1\AdminCorporateCustomerController::class, 'show']);
+        Route::put('customer/corporate/{customer}', [\App\Http\Controllers\Api\V1\AdminCorporateCustomerController::class, 'update']);
+        Route::patch('customer/corporate/{customer}', [\App\Http\Controllers\Api\V1\AdminCorporateCustomerController::class, 'update']);
+Route::apiResource('customer', CustomerController::class);
         Route::apiResource('voucher-category', VoucherCategoryController::class);
         Route::apiResource('voucher-validity', VoucherValidityController::class)            ->only(['index', 'show', 'store', 'update']);
         Route::apiResource('merchant', MerchantController::class);

@@ -9,6 +9,7 @@ use Illuminate\Support\ServiceProvider;
 class WebAdminCommercialServiceProvider extends ServiceProvider
 {
     private const ROUTES = [
+        'POST|api/v1/admin/customer/{customer}/pin/reset',
         'GET|api/v1/admin/customer-offerings',
         'POST|api/v1/admin/customer-offerings',
         'GET|api/v1/admin/customer-offerings/{id}',

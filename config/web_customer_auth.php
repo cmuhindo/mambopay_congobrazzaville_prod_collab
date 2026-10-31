@@ -10,10 +10,11 @@
 | web_customer_credentials only holds a derived Hash::make() copy and the Web
 | lockout state.
 |
-| The routes are registered only when `enabled` is true. If any Stage 34 path
-| is already owned by another route, registration is refused unless
-| `allow_route_override` is also true, so an existing channel can never be
-| replaced silently.
+| `enabled` registers the full Stage 34 surface. It stays false here.
+| `public_routes` is narrower: during boot it adds only paths that are not
+| already registered, which is enrollment and Forgot PIN. It never replaces
+| customer login, session, PIN change, or PIN reset, and it ignores
+| `allow_route_override`. Leave it false outside an explicit test.
 |
 */
 
@@ -22,6 +23,13 @@ return [
     'enabled' => (bool) env('WEB_CUSTOMER_AUTH_ENABLED', false),
 
     'allow_route_override' => (bool) env('WEB_CUSTOMER_AUTH_ALLOW_ROUTE_OVERRIDE', false),
+
+    /*
+     * Boot-time registration of enrollment and Forgot PIN only.
+     * Secure default is false. Setting this does not enable Web customer
+     * login or allow an existing route to be replaced.
+     */
+    'public_routes' => (bool) env('WEB_CUSTOMER_PUBLIC_AUTH_ROUTES', false),
 
     'token' => [
         'name' => 'web-customer',
@@ -47,13 +55,25 @@ return [
     ],
 
     'otp' => [
-        // Only "unavailable" is built in; it fails closed with HTTP 503.
+        /*
+         * "unavailable" is the default and sends nothing. "mtn" resolves
+         * MtnWebOtpDelivery. That adapter calls the confirmed SMS API and
+         * does not read SMS_API_TOKEN or SMS_API_URL. Delivery stays
+         * unavailable until WEB_CUSTOMER_OTP_MTN_TOKEN is set.
+         */
         'driver' => env('WEB_CUSTOMER_OTP_DRIVER', 'unavailable'),
         'length' => 6,
         'ttl_minutes' => 10,
         'max_attempts' => 5,
         'verified_ttl_minutes' => 15,
         'resend_cooldown_seconds' => 60,
+
+        'mtn' => [
+            'url' => 'https://api.mambopay.net/api/v1/sms/send',
+            'token' => env('WEB_CUSTOMER_OTP_MTN_TOKEN'),
+            'timeout' => (int) env('WEB_CUSTOMER_OTP_MTN_TIMEOUT', 10),
+            'connect_timeout' => (int) env('WEB_CUSTOMER_OTP_MTN_CONNECT_TIMEOUT', 5),
+        ],
     ],
 
     // e164 (+2420XXXXXXXX), digits (2420XXXXXXXX) or national (0XXXXXXXX for Congo).

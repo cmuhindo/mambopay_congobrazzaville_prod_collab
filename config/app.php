@@ -169,6 +169,7 @@ return [
         App\Providers\EventServiceProvider::class,
         App\Providers\WebCustomerCommercialServiceProvider::class,
         App\Providers\RouteServiceProvider::class,
+        App\Providers\AdminBulkTemplateServiceProvider::class,
         App\Providers\WebCustomerAuthServiceProvider::class,
         App\Providers\WebAdminAuthServiceProvider::class,
         App\Providers\WebAdminReportingServiceProvider::class,

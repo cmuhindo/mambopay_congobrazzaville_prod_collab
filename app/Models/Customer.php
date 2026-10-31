@@ -8,6 +8,8 @@ use Illuminate\Database\Eloquent\Model;
 class Customer extends Model
 {
     use HasFactory;
+
+    public const STATUS_ACTIVE = 'active';
     
     protected $fillable = [
         'msisdn',
@@ -24,6 +26,20 @@ class Customer extends Model
     public function agents()
     {
         return $this->hasMany(Agent::class);
+    }
+
+
+    /**
+     * Corporate and bulk-purchase entitlement for this customer.
+     */
+    public function corporateProfile(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(\App\Models\CorporateProfile::class, 'customer_id');
+    }
+
+    public function entitlement(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(\App\Models\CustomerEntitlement::class, 'customer_id');
     }
 
 }

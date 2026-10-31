@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'mtn_bulk_sms' => [
+        'token' => env('MTN_BULK_SMS_TOKEN'),
+        'session_cookie' => env('MTN_BULK_SMS_SESSION_COOKIE'),
+    ],
 
     /*
     |--------------------------------------------------------------------------
@@ -40,4 +44,7 @@ return [
     ],
 
 
+    'voucher_topups' => [
+        'api_token' => env('VOUCHER_TOPUP_INTEGRATION_TOKEN'),
+    ],
 ];

@@ -9,6 +9,7 @@ use App\Models\CustomerVoucherTopup;
 
 class CustomerVoucher extends Model
 {
+    public const PERSONAL_MESSAGE_MAX = 500;
     use HasFactory;
 
     protected $fillable = [
