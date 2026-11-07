@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\V1\AdminCustomerOfferingController;
 use App\Http\Controllers\Api\V1\AdminHeroSlideController;
 use App\Http\Controllers\Api\V1\AdminNewsletterController;
 use App\Http\Controllers\Api\V1\AdminPopularMerchantController;
+use App\Http\Controllers\Api\V1\AdminCustomerPinResetController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware('auth:sanctum')->prefix('v1/admin')->group(function () {
@@ -54,4 +55,8 @@ Route::middleware('auth:sanctum')->prefix('v1/admin')->group(function () {
     Route::post('newsletter/subscribers/{id}/unsubscribe', [AdminNewsletterController::class, 'unsubscribe']);
 
     Route::get('newsletter/summary', [AdminNewsletterController::class, 'summary']);
+
+    Route::post('customer/{customer}/pin/reset', [AdminCustomerPinResetController::class, 'reset'])
+        ->whereNumber('customer')
+        ->middleware(['sanctum.active', 'sanctum.admin', 'throttle:5,1']);
 });

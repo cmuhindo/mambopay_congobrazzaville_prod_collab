@@ -333,6 +333,7 @@ final class BulkOrderPaymentService
             'order_id' => (int) $order->id,
             'payment_state' => 'unpaid',
             'collection_authorized' => $available,
+            'retry_authorized' => false,
             'currency' => 'XAF',
             'face_total' => $face,
             'fee_total' => $fee,
@@ -351,6 +352,7 @@ final class BulkOrderPaymentService
         $data = $this->payload($order, $payer, true);
         $data['payment_state'] = (string) $payment->state;
         $data['collection_authorized'] = true;
+        $data['retry_authorized'] = $this->retryAuthorized($order);
         $data['face_total'] = (int) $payment->face_total;
         $data['fee_total'] = (int) $payment->expected_amount - (int) $payment->face_total;
         $data['indicative_collection_total'] = (int) $payment->expected_amount;
@@ -358,6 +360,33 @@ final class BulkOrderPaymentService
         $data['payment_reference'] = (string) $payment->reference;
         $data['provider_status'] = $payment->provider_status;
         return $data;
+    }
+
+    private function retryAuthorized(BulkOrder $order): bool
+    {
+        if ($this->payabilityProblem($order) !== null) {
+            return false;
+        }
+
+        $attempts = BulkOrderPayment::query()
+            ->where('bulk_order_id', $order->id)
+            ->orderBy('id')
+            ->get();
+
+        if ($attempts->isEmpty()) {
+            return false;
+        }
+
+        foreach ($attempts as $attempt) {
+            if (
+                $attempt->state !== BulkOrderPayment::FAILED
+                || strtoupper((string) $attempt->provider_status) !== 'FAILED'
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function deny(Customer $customer): ?array

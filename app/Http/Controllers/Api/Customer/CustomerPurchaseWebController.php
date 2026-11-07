@@ -10,6 +10,7 @@ use App\Http\Resources\CustomerPurchaseResource;
 use App\Http\Responses\RestApi;
 use App\Models\Customer;
 use App\Models\CustomerVoucher;
+use App\Models\BulkOrderItem;
 use App\Models\Merchant;
 use App\Models\VoucherCategory;
 use App\Models\voucherValidity;
@@ -121,6 +122,23 @@ class CustomerPurchaseWebController extends Controller
         $body = $this->isWebCustomer($request)
             ? $this->webPurchaseBody($purchase, $request)
             : (new CustomerPurchaseResource($purchase))->resolve($request);
+
+        if ($this->isWebCustomer($request)) {
+            $isOwnedBulkVoucher = BulkOrderItem::query()
+                ->where('customer_voucher_id', $purchase->getKey())
+                ->whereHas('bulkOrder', function ($query) use ($customer) {
+                    $query->where('customer_id', $customer->getKey());
+                })
+                ->exists();
+
+            if ($isOwnedBulkVoucher) {
+                $voucherCode = $purchase->getAttribute('voucher_code');
+
+                if ($voucherCode !== null && $voucherCode !== '') {
+                    $body['voucher_code'] = (string) $voucherCode;
+                }
+            }
+        }
 
         return RestApi::success($body, 'Purchase details');
     }

@@ -42,7 +42,7 @@ Route::middleware(AuthenticateWebCustomerToken::class)->prefix('v1/customer')->g
     Route::get('corporate/profile', [CorporateProfileController::class, 'show']);
     Route::put('corporate/profile', [CorporateProfileController::class, 'update']);
     Route::get('corporate/dashboard', [CorporateProfileController::class, 'dashboard']);
-    Route::get('corporate/bulk-template', [CorporateProfileController::class, 'bulkTemplate']);
+    Route::get('corporate/bulk-template', [CorporateProfileController::class, 'template']);
     Route::get('corporate/merchants', [CorporateProfileController::class, 'merchants']);
 
     Route::get('bulk-orders', [BulkOrderController::class, 'index']);

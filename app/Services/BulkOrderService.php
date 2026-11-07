@@ -69,20 +69,7 @@ class BulkOrderService
                 if ($raced !== null) {
                     return $raced;
                 }
-                if ($logicalFingerprint !== null) {
-                    $duplicate = $this->findLogicalDuplicate($customer, $logicalFingerprint);
-                    if ($duplicate !== null) {
-                        throw new DuplicateBulkOrderException($duplicate);
-                    }
-                }
 
-                $accepted = $this->withoutDuplicateLines($customer, $merchant, $lines);
-                if ($accepted === null) {
-                    throw new DuplicateIntendedVoucherException(
-                        $this->matchingBulkOrder($customer, $merchant, $lines)
-                    );
-                }
-                $lines = $accepted;
 
                 $pending = 0;
                 $assessed = [];
@@ -115,7 +102,26 @@ class BulkOrderService
                 }
                 if ($logicalFingerprint !== null) {
                     $orderAttributes['logical_upload_fingerprint'] = $logicalFingerprint;
-                    $orderAttributes['logical_fingerprint_slot'] = 0;
+
+                    // Customer row is locked above, serializing slot allocation per customer.
+                    $existingSlot = BulkOrder::query()
+                        ->where('customer_id', $customer->id)
+                        ->where('logical_upload_fingerprint', $logicalFingerprint)
+                        ->max('logical_fingerprint_slot');
+
+                    $nextSlot = $existingSlot === null
+                        ? 0
+                        : ((int) $existingSlot + 1);
+
+                    if ($nextSlot > 255) {
+                        throw ValidationException::withMessages([
+                            'items' => [
+                                'This upload has reached the maximum number of identical submissions.',
+                            ],
+                        ]);
+                    }
+
+                    $orderAttributes['logical_fingerprint_slot'] = $nextSlot;
                 }
                 $order = BulkOrder::query()->create($orderAttributes);
 
@@ -157,12 +163,6 @@ class BulkOrderService
             $existing = $this->findByKey($customer, (string) $idempotencyKey);
             if ($existing !== null) {
                 return $this->replayOrConflict($existing, $requestHash, replayStatus: 200);
-            }
-            if ($logicalFingerprint !== null) {
-                $duplicate = $this->findLogicalDuplicate($customer, $logicalFingerprint);
-                if ($duplicate !== null) {
-                    return $this->duplicateResponse($duplicate);
-                }
             }
 
             return RestApi::error('Idempotency key conflict.', 409, 'IDEMPOTENCY_CONFLICT');
@@ -421,21 +421,29 @@ class BulkOrderService
     {
         $prepared = $this->prepareLines($input);
         $lines = $prepared['lines'];
-        $merchant = $prepared['merchant'];
-        $rows = app(IntendedVoucherIdentity::class)->assess(
-            $customer,
-            $merchant['merchant_scope'],
-            $merchant['merchant_id'],
-            $lines,
-        );
+        $seen = [];
+        $rows = [];
 
-        return RestApi::success([
-            'rows' => array_map(static fn (array $row): array => [
-                'index' => $row['index'],
-                'duplicate' => $row['duplicate'],
-                'message' => $row['message'],
-            ], $rows),
-        ]);
+        foreach ($lines as $index => $line) {
+            $msisdn = CongoMsisdn::canonical(
+                (string) ($line['employee_msisdn'] ?? '')
+            );
+            $categoryId = (int) ($line['category_id'] ?? 0);
+            $fingerprint = ($msisdn ?? '').'|'.$categoryId;
+            $duplicate = isset($seen[$fingerprint]);
+
+            $rows[] = [
+                'index' => $index,
+                'duplicate' => $duplicate,
+                'message' => $duplicate
+                    ? 'Duplicate voucher already exists for this beneficiary.'
+                    : null,
+            ];
+
+            $seen[$fingerprint] = true;
+        }
+
+        return RestApi::success(['rows' => $rows]);
     }
 
     private function intendedVoucherDuplicateResponse(?BulkOrder $order): JsonResponse
@@ -810,19 +818,33 @@ class BulkOrderService
     /**
      * @param  list<array{item_fingerprint: string}>  $lines
      */
-    private function assertUniqueFingerprints(array $lines): void
-    {
-        $seen = [];
-        foreach ($lines as $index => $line) {
-            $fingerprint = $line['item_fingerprint'];
-            if (isset($seen[$fingerprint])) {
-                throw ValidationException::withMessages([
-                    'items.'.$index => ['Duplicate employee request in this bulk order.'],
-                ]);
-            }
-            $seen[$fingerprint] = true;
+
+
+
+
+private function assertUniqueFingerprints(array $lines): void
+{
+    $seen = [];
+
+    foreach ($lines as $index => $line) {
+        $msisdn = CongoMsisdn::canonical(
+            (string) ($line['employee_msisdn'] ?? '')
+        );
+
+        $categoryId = (int) ($line['category_id'] ?? 0);
+        $fingerprint = $msisdn.'|'.$categoryId;
+
+        if (isset($seen[$fingerprint])) {
+            throw ValidationException::withMessages([
+                'items.'.$index => [
+                    'Duplicate voucher already exists for this beneficiary.',
+                ],
+            ]);
         }
+
+        $seen[$fingerprint] = true;
     }
+}
 
     /**
      * @param  array{employee_name: string, employee_msisdn: string, category_id: int, validity_id: int, requested_amount: int, personal_message: string, item_fingerprint: string}  $line

@@ -18,6 +18,7 @@ use App\Http\Controllers\MobileMoneyController;
 use App\Http\Controllers\DashboardController;
 use App\Models\ReferralMsisdn;
 use Illuminate\Support\Facades\DB;
+use App\Http\Controllers\Api\V1\IntegrationVoucherTopupController;
 
 Route::middleware(\App\Http\Middleware\AuthenticateWebCustomerToken::class)
     ->get('/v1/customer/agents/code/{agent_code}', [
@@ -31,6 +32,18 @@ Route::post('/collectfunds', [MobileMoneyController::class, 'collectFunds']);
 Route::post('/checktxnstatus', [MobileMoneyController::class, 'checkTransactionStatus']);
 
 Route::post('/referral/referralmsisdn', [DashboardController::class, 'referralMsisdn']);
+
+Route::middleware('throttle:10,1')->group(function () {
+    Route::post(
+        '/v1/integrations/voucher-topups',
+        [IntegrationVoucherTopupController::class, 'store']
+    );
+
+    Route::get(
+        '/v1/integrations/voucher-topups/{reference}',
+        [IntegrationVoucherTopupController::class, 'show']
+    );
+});
 
 /**
  * GET ALL GROUPS (basic)
