@@ -16,6 +16,7 @@ use App\Models\voucherValidity;
 use App\Services\PaidVoucherActivation;
 use App\Support\BulkMerchantEligibility;
 use App\Support\CongoMsisdn;
+use App\Support\CongoVoucherRecipientMsisdn;
 use App\Support\CustomerVoucherPersistence;
 use App\Support\EvoucherLedgerPersistence;
 use App\Support\VoucherIssuanceTarget;
@@ -232,7 +233,7 @@ final class BulkOrderFulfilmentService
             return 'invalid_amount';
         }
 
-        if (! CongoMsisdn::isValid($item->employee_msisdn)) {
+        if (! CongoVoucherRecipientMsisdn::isValid($item->employee_msisdn)) {
             return BulkOrderItem::REASON_INVALID_EMPLOYEE_MSISDN;
         }
 
@@ -313,7 +314,7 @@ final class BulkOrderFulfilmentService
 
         $attributes = [
             'customer_name' => trim($customer->first_name.' '.$customer->last_name),
-            'receiver_msisdn' => CongoMsisdn::canonical($item->employee_msisdn),
+            'receiver_msisdn' => CongoVoucherRecipientMsisdn::canonical($item->employee_msisdn),
             'sender_msisdn' => CongoMsisdn::canonical($customer->msisdn),
             'voucher_name' => $category->category_name,
             'coupon_name' => $category->coupon_name,

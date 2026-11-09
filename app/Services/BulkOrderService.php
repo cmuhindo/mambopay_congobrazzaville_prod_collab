@@ -14,6 +14,7 @@ use App\Models\voucherValidity;
 use App\Support\BulkMerchantEligibility;
 use App\Support\BulkOrderFingerprint;
 use App\Support\CongoMsisdn;
+use App\Support\CongoVoucherRecipientMsisdn;
 use App\Support\CustomerCatalogueQuery;
 use App\Support\IntendedVoucherIdentity;
 use Illuminate\Database\QueryException;
@@ -425,7 +426,7 @@ class BulkOrderService
         $rows = [];
 
         foreach ($lines as $index => $line) {
-            $msisdn = CongoMsisdn::canonical(
+            $msisdn = CongoVoucherRecipientMsisdn::canonical(
                 (string) ($line['employee_msisdn'] ?? '')
             );
             $categoryId = (int) ($line['category_id'] ?? 0);
@@ -781,8 +782,8 @@ class BulkOrderService
         $lines = [];
         foreach ($items as $item) {
             $rawMsisdn = trim((string) ($item['employee_msisdn'] ?? ''));
-            $canonical = CongoMsisdn::canonical($rawMsisdn);
-            $msisdn = $canonical !== '' ? $canonical : $rawMsisdn;
+            $canonical = CongoVoucherRecipientMsisdn::canonical($rawMsisdn);
+            $msisdn = $canonical ?? $rawMsisdn;
             $message = $item['personal_message'] ?? null;
             $message = is_string($message) ? trim($message) : '';
 
@@ -827,7 +828,7 @@ private function assertUniqueFingerprints(array $lines): void
     $seen = [];
 
     foreach ($lines as $index => $line) {
-        $msisdn = CongoMsisdn::canonical(
+        $msisdn = CongoVoucherRecipientMsisdn::canonical(
             (string) ($line['employee_msisdn'] ?? '')
         );
 
@@ -853,7 +854,7 @@ private function assertUniqueFingerprints(array $lines): void
     private function assess(array $line): array
     {
         $reason = null;
-        if (! CongoMsisdn::isValid($line['employee_msisdn'])) {
+        if (! CongoVoucherRecipientMsisdn::isValid($line['employee_msisdn'])) {
             $reason = BulkOrderItem::REASON_INVALID_EMPLOYEE_MSISDN;
         } elseif (Schema::hasTable('bulk_template_versions')
             && app(BulkTemplateService::class)->customFieldError($line['custom_fields'] ?? []) !== null) {
