@@ -69,7 +69,10 @@ return [
         'resend_cooldown_seconds' => 60,
 
         'mtn' => [
-            'url' => 'https://api.mambopay.net/api/v1/sms/send',
+            'url' => env(
+                'WEB_CUSTOMER_OTP_MTN_URL',
+                'https://sms.mtncongo.net/api/sms/'
+            ),
             'token' => env('WEB_CUSTOMER_OTP_MTN_TOKEN'),
             'timeout' => (int) env('WEB_CUSTOMER_OTP_MTN_TIMEOUT', 10),
             'connect_timeout' => (int) env('WEB_CUSTOMER_OTP_MTN_CONNECT_TIMEOUT', 5),

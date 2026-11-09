@@ -13,7 +13,7 @@ final class WebCustomerMsisdn
 {
     private const CONGO_CODE = '242';
 
-    private const CONGO_NATIONAL = '/^0[56]\d{7}$/';
+    private const CONGO_NATIONAL = '/^0[456]\d{7}$/';
 
     public static function canonical(?string $input): ?string
     {
