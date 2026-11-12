@@ -21,6 +21,7 @@ use App\Services\StagingVoucherPurchaseGateway;
 use App\Support\ApiPagination;
 use App\Support\AuthenticatedCustomerResolver;
 use App\Support\CongoMsisdn;
+use App\Support\CongoVoucherRecipientMsisdn;
 use App\Support\CustomerPurchaseAuthorizer;
 use App\Support\MsisdnMask;
 use App\Support\WebCustomerPurchaseEnvelope;
@@ -187,8 +188,18 @@ class CustomerPurchaseWebController extends Controller
             ]);
         }
 
-        $receiver = WebCustomerPurchaseEnvelope::productionMsisdn((string) $input['receiver_msisdn']);
-        if (! preg_match('/^(242)?06\d{7}$/', $receiver)) {
+        $receiver = CongoVoucherRecipientMsisdn::canonical(
+            (string) $input['receiver_msisdn']
+        );
+
+        $account = CongoVoucherRecipientMsisdn::canonical(
+            (string) $customer->msisdn
+        );
+
+        if ($receiver === null
+            || $account === null
+            || ! CongoMsisdn::isMtnMobile($account)
+            || ($receiver === $account && ! CongoMsisdn::isMtnMobile($receiver))) {
             throw ValidationException::withMessages([
                 'receiver_msisdn' => ['Enter a valid mobile number for the selected country.'],
             ]);
@@ -242,6 +253,15 @@ class CustomerPurchaseWebController extends Controller
     private function purchaseThroughProduction(Customer $customer, array $validated): JsonResponse
     {
         $legacy = Request::create('/', 'POST', WebCustomerPurchaseEnvelope::make($customer, $validated));
+
+        // Internal marker for gifts constructed by the authenticated web purchase flow.
+        $recipient = CongoVoucherRecipientMsisdn::canonical((string) $validated['receiver_msisdn']);
+        $account = CongoVoucherRecipientMsisdn::canonical((string) $customer->msisdn);
+
+        if ($recipient !== null && $account !== null && $recipient !== $account) {
+            $legacy->attributes->set('mambopay_trusted_web_gift', true);
+        }
+
         try {
             $response = app(StagingVoucherPurchaseGateway::class)->createVoucher($legacy);
         } catch (ProductionVoucherMethodUnavailableException) {

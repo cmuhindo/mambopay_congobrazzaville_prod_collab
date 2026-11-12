@@ -25,7 +25,7 @@ final class WebCustomerPurchaseEnvelope
             self::pair('merchant_id', self::merchantToken($input)),
             self::pair('voucher_validity_id', (string) $input['validity_id']),
             self::pair('voucher_amount', (string) $input['amount']),
-            self::pair('voucher_beneficiary_phone_number', self::productionMsisdn((string) $input['receiver_msisdn'])),
+            self::pair('voucher_beneficiary_phone_number', self::recipientProductionMsisdn((string) $input['receiver_msisdn'])),
             self::pair('voucher_type', 'SINGLE'),
         ];
 
@@ -67,6 +67,17 @@ final class WebCustomerPurchaseEnvelope
         $canonical = CongoMsisdn::canonical($msisdn);
 
         return $canonical === '' ? '' : CongoMsisdn::digits($canonical);
+    }
+
+    /**
+     * Digits-only recipient form accepted by createVoucherViaApp().
+     * This must not be used for ACCOUNT_HOLDER_MSISDN or payment collection.
+     */
+    public static function recipientProductionMsisdn(string $msisdn): string
+    {
+        $canonical = CongoVoucherRecipientMsisdn::canonical($msisdn);
+
+        return $canonical === null ? '' : CongoMsisdn::digits($canonical);
     }
 
     /**

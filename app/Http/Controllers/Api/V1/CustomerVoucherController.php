@@ -42,6 +42,8 @@ use App\Models\CustomerPaymentAttempt;
 use App\Models\CustomerPaymentReminder;
 use App\Models\CustomerPaymentSchedule;
 use App\Support\Msisdn;
+use App\Support\CongoMsisdn;
+use App\Support\CongoVoucherRecipientMsisdn;
 use Carbon\CarbonInterface;
 use Illuminate\Database\QueryException;
 
@@ -2346,7 +2348,18 @@ class CustomerVoucherController extends Controller
                 return response()->json($response, 200);
             }
 
-            if (!preg_match('/^(242)?06\d{7}$/', $voucherBeneficiaryPhoneNumber)) {  
+            $trustedWebGift = $request->attributes->get('mambopay_trusted_web_gift') === true;
+            $giftRecipient = CongoVoucherRecipientMsisdn::canonical($voucherBeneficiaryPhoneNumber);
+            $giftSender = CongoVoucherRecipientMsisdn::canonical($msisdn);
+
+            $validTrustedGiftRecipient = $trustedWebGift
+                && CongoMsisdn::isMtnMobile($msisdn)
+                && $giftRecipient !== null
+                && $giftSender !== null
+                && $giftRecipient !== $giftSender;
+
+            if (! $validTrustedGiftRecipient
+                && !preg_match('/^(242)?06\d{7}$/', $voucherBeneficiaryPhoneNumber)) {
                 $response = [
                     'arguments' => [
                         [
