@@ -9,49 +9,40 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('customer_vouchers', function (Blueprint $table) {
-            $table->string('airtel_transaction_id', 80)
-                ->nullable()
-                ->after('external_txn_id');
+            if (!Schema::hasColumn('customer_vouchers', 'airtel_transaction_id')) {
+                $table->string('airtel_transaction_id', 80)->nullable();
+            }
 
-            $table->dateTime('airtel_initiated_at')
-                ->nullable()
-                ->after('airtel_transaction_id');
+            if (!Schema::hasColumn('customer_vouchers', 'airtel_initiated_at')) {
+                $table->dateTime('airtel_initiated_at')->nullable();
+            }
 
-            $table->dateTime('airtel_deadline_at')
-                ->nullable()
-                ->after('airtel_initiated_at');
+            if (!Schema::hasColumn('customer_vouchers', 'airtel_deadline_at')) {
+                $table->dateTime('airtel_deadline_at')->nullable();
+            }
 
-            $table->dateTime('airtel_last_checked_at')
-                ->nullable()
-                ->after('airtel_deadline_at');
+            if (!Schema::hasColumn('customer_vouchers', 'airtel_last_checked_at')) {
+                $table->dateTime('airtel_last_checked_at')->nullable();
+            }
 
-            // Add this only if it does not already exist.
-            $table->unsignedInteger('airtel_poll_count')
-                ->default(0)
-                ->after('airtel_last_checked_at');
+            if (!Schema::hasColumn('customer_vouchers', 'airtel_poll_count')) {
+                $table->unsignedInteger('airtel_poll_count')->default(0);
+            }
 
-            $table->string('airtel_status_code', 32)
-                ->nullable()
-                ->after('airtel_poll_count');
+            if (!Schema::hasColumn('customer_vouchers', 'airtel_status_code')) {
+                $table->string('airtel_status_code', 32)->nullable();
+            }
 
-            $table->text('airtel_status_message')
-                ->nullable()
-                ->after('airtel_status_code');
+            if (!Schema::hasColumn('customer_vouchers', 'airtel_status_message')) {
+                $table->text('airtel_status_message')->nullable();
+            }
         });
     }
 
     public function down(): void
     {
-        Schema::table('customer_vouchers', function (Blueprint $table) {
-            $table->dropColumn([
-                'airtel_transaction_id',
-                'airtel_initiated_at',
-                'airtel_deadline_at',
-                'airtel_last_checked_at',
-                'airtel_poll_count',
-                'airtel_status_code',
-                'airtel_status_message',
-            ]);
-        });
+        // Intentionally non-destructive.
+        // Airtel tracking columns may pre-exist this migration on environments
+        // where they were added manually or used by deployed application code.
     }
 };
