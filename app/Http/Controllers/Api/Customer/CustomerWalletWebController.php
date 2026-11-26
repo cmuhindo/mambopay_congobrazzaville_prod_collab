@@ -33,7 +33,7 @@ class CustomerWalletWebController extends Controller
         $query = CustomerVoucherWalletAuthorizer::constrainToOwner(
             CustomerVoucher::query(),
             $customer
-        );
+        )->with('categories');
 
         $search = trim((string) ($validated['search'] ?? ''));
 
@@ -81,7 +81,7 @@ class CustomerWalletWebController extends Controller
         $voucher = CustomerVoucherWalletAuthorizer::constrainToOwner(
             CustomerVoucher::query(),
             $customer
-        )->whereKey($id)->first();
+        )->with('categories')->whereKey($id)->first();
 
         if (! $voucher) {
             return RestApi::error('Voucher not found.', 404, 'NOT_FOUND');

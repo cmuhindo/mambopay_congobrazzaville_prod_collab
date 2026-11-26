@@ -23,5 +23,7 @@ class VoucherRedemption extends Model
         'ext_tracking_id',
         'status',
         'collection_msisdn',
+        'remainder_voucher_code',
+        'redeemed_category_name',
     ];
 }

@@ -19,6 +19,7 @@ use App\Http\Controllers\DashboardController;
 use App\Models\ReferralMsisdn;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Api\V1\IntegrationVoucherTopupController;
+use App\Http\Controllers\Api\V1\IntegrationVoucherBatchController;
 
 Route::middleware(\App\Http\Middleware\AuthenticateWebCustomerToken::class)
     ->get('/v1/customer/agents/code/{agent_code}', [
@@ -26,6 +27,24 @@ Route::middleware(\App\Http\Middleware\AuthenticateWebCustomerToken::class)
         'showByCode',
     ]);
 
+
+// Customer-authenticated Group Voucher endpoints
+Route::middleware(\App\Http\Middleware\AuthenticateWebCustomerToken::class)->group(function () {
+    Route::post(
+        '/v1/customer/voucher-batches/quote',
+        [\App\Http\Controllers\Api\WebCustomer\CustomerVoucherBatchController::class, 'quote']
+    );
+
+    Route::post(
+        '/v1/customer/voucher-batches/submit',
+        [\App\Http\Controllers\Api\WebCustomer\CustomerVoucherBatchController::class, 'submit']
+    );
+
+    Route::get(
+        '/v1/customer/voucher-batches/{id}',
+        [\App\Http\Controllers\Api\WebCustomer\CustomerVoucherBatchController::class, 'show']
+    )->whereNumber('id');
+});
 
 Route::post('/depositfunds', [MobileMoneyController::class, 'depositMoMoFunds']);
 Route::post('/collectfunds', [MobileMoneyController::class, 'collectFunds']);
@@ -43,6 +62,17 @@ Route::middleware('throttle:10,1')->group(function () {
         '/v1/integrations/voucher-topups/{reference}',
         [IntegrationVoucherTopupController::class, 'show']
     );
+
+    // TESTBED_GROUP_VOUCHER_INTEGRATION_ROUTES
+    Route::post(
+        '/v1/integrations/voucher-batches',
+        [IntegrationVoucherBatchController::class, 'store']
+    );
+
+    Route::get(
+        '/v1/integrations/voucher-batches/{reference}',
+        [IntegrationVoucherBatchController::class, 'show']
+    )->whereUuid('reference');
 });
 
 /**

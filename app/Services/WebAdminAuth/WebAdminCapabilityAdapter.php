@@ -4,6 +4,10 @@ namespace App\Services\WebAdminAuth;
 
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\DB;
+use App\Support\RoleCatalog;
+use App\Support\Capabilities;
 
 /**
  * Maps the legacy users.role_id -> roles -> permissions model onto the
@@ -44,29 +48,58 @@ final class WebAdminCapabilityAdapter
             return [];
         }
 
-        $all = self::vocabulary();
+        $all = Capabilities::all();
         $type = (string) $user->getAttribute('user_type');
 
-        if ($type === (string) config('web_admin_auth.super_admin_user_type')) {
+        if ($type === (string) config('web_admin_auth.super_admin_user_type', 'super_admin')) {
             return $all;
         }
 
         if (self::isAdministrator($user)) {
-            return array_values(array_diff($all, (array) config('web_admin_auth.super_admin_only', [])));
+            return Capabilities::allExceptSuperAdminOnly();
         }
 
         $map = (array) config('web_admin_auth.legacy_permission_map', []);
-        $granted = [];
+        $legacyGranted = [];
+
         foreach (self::legacyPermissions($user) as $permission) {
             if (in_array($permission, $all, true)) {
-                $granted[$permission] = true;
+                $legacyGranted[] = $permission;
             }
+
             foreach ((array) ($map[$permission] ?? []) as $capability) {
-                $granted[$capability] = true;
+                $legacyGranted[] = $capability;
             }
         }
 
-        return array_values(array_intersect($all, array_keys($granted)));
+        $roleId = $user->getAttribute('role_id');
+
+        if (
+            $roleId !== null
+            && Schema::hasTable('web_admin_role_metadata')
+        ) {
+            $metadata = DB::table('web_admin_role_metadata')
+                ->where('role_id', (int) $roleId)
+                ->first(['slug']);
+
+            if ($metadata !== null) {
+                $defaults = RoleCatalog::defaultCapabilities((string) $metadata->slug);
+                $custom = [];
+
+                if (Schema::hasTable('web_admin_role_capabilities')) {
+                    $custom = DB::table('web_admin_role_capabilities')
+                        ->where('role_id', (int) $roleId)
+                        ->pluck('capability')
+                        ->all();
+                }
+
+                return Capabilities::filterKnown(
+                    array_merge($defaults, $custom, $legacyGranted)
+                );
+            }
+        }
+
+        return Capabilities::filterKnown($legacyGranted);
     }
 
     /**
@@ -74,20 +107,30 @@ final class WebAdminCapabilityAdapter
      */
     public static function scopeFor(User $user, array $capabilities): array
     {
-        $merchantId = self::optionalInt($user->getAttribute('merchant_id'));
-        $outletId = self::optionalInt($user->getAttribute('outlet_id'));
+        if (! self::isActive($user)) {
+            return ['type' => 'none', 'merchant_id' => null, 'outlet_id' => null];
+        }
 
         if (self::isAdministrator($user)) {
             return ['type' => 'system', 'merchant_id' => null, 'outlet_id' => null];
         }
-        if ($merchantId !== null && $outletId !== null) {
-            return ['type' => 'outlet', 'merchant_id' => $merchantId, 'outlet_id' => $outletId];
-        }
-        if ($merchantId !== null) {
-            return ['type' => 'merchant', 'merchant_id' => $merchantId, 'outlet_id' => null];
+
+        $roleId = $user->getAttribute('role_id');
+
+        if (
+            $roleId !== null
+            && Schema::hasTable('web_admin_role_metadata')
+        ) {
+            $scopeType = DB::table('web_admin_role_metadata')
+                ->where('role_id', (int) $roleId)
+                ->value('scope_type');
+
+            if ((string) $scopeType === RoleCatalog::SCOPE_SYSTEM) {
+                return ['type' => 'system', 'merchant_id' => null, 'outlet_id' => null];
+            }
         }
 
-        return ['type' => $capabilities === [] ? 'none' : 'system', 'merchant_id' => null, 'outlet_id' => null];
+        return ['type' => 'none', 'merchant_id' => null, 'outlet_id' => null];
     }
 
     public static function roleSlug(User $user): ?string

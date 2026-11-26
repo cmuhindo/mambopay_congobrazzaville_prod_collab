@@ -37,6 +37,39 @@ class CheckTransactionStatus implements ShouldQueue
                 $data = $response->json();
                 $status = $data['status'];
 
+                // CUSTOMER_VOUCHER_BATCH_STATUS_HOOK
+                $batch = \App\Models\CustomerVoucherBatch::query()
+                    ->where('provider_reference', (string) $this->xReferenceId)
+                    ->first();
+                if ($batch) {
+                    $safeStatus = is_scalar($status ?? null) ? (string) $status : 'UNKNOWN';
+                    $rawTransactionId = $data['financialTransactionId'] ?? null;
+                    $safeTransactionId = is_scalar($rawTransactionId) ? (string) $rawTransactionId : null;
+                    $rawReason = $data['reason'] ?? null;
+                    $safeReason = is_scalar($rawReason) ? substr((string) $rawReason, 0, 160) : null;
+
+                    $providerEvidence = [
+                        'status' => substr($safeStatus, 0, 32),
+                        'amount' => is_scalar($data['amount'] ?? null) ? $data['amount'] : null,
+                        'currency' => is_scalar($data['currency'] ?? null)
+                            ? substr((string) $data['currency'], 0, 8)
+                            : null,
+                        'reference_id' => is_scalar($data['reference_id'] ?? null)
+                            ? substr((string) $data['reference_id'], 0, 80)
+                            : null,
+                        '_lookup_reference' => (string) $batch->provider_reference,
+                    ];
+
+                    app(\App\Services\CustomerVoucherBatchService::class)->handleMtnProviderResult(
+                        (string) $batch->provider_reference,
+                        $safeStatus,
+                        $safeTransactionId,
+                        $safeReason,
+                        $providerEvidence
+                    );
+                    return;
+                }
+
                 if ($status === "PENDING") {
                     self::dispatch($this->xReferenceId)->delay(now()->addMinute());
                 } elseif ($status === "SUCCESSFUL") {
@@ -152,10 +185,10 @@ class CheckTransactionStatus implements ShouldQueue
                 }
                 
             } else {
-                Log::error("Failed to check transaction status for {$this->xReferenceId}. Response: " . $response->body());
+                Log::warning('Status endpoint returned a non-success response', ['status_code' => $response->status()]);
             }
         } catch (\Exception $e) {
-            Log::error("Error checking transaction status: " . $e->getMessage());
+            Log::warning('Status polling failed', ['exception_type' => get_class($e)]);
         }
     }
 
@@ -173,7 +206,7 @@ class CheckTransactionStatus implements ShouldQueue
             'receivers' => $phoneNumber
         ];
 
-        Log::info('Sending SMS to:', ['phone' => $phoneNumber]);
+        Log::info('SMS dispatch started');
 
         try {
             $response = $client->post('https://sms.mtncongo.net/api/sms/', [
@@ -182,9 +215,9 @@ class CheckTransactionStatus implements ShouldQueue
                 'verify' => false
             ]);
 
-            Log::info('SMS Sent Response: ' . $response->getBody());
+            Log::info('SMS response received', ['status_code' => $response->getStatusCode()]);
         } catch (\Exception $e) {
-            Log::error('Error sending SMS: ' . $e->getMessage());
+            Log::warning('SMS request failed', ['exception_type' => get_class($e)]);
         }
     }
 }

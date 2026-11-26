@@ -51,8 +51,27 @@ class SendBulkVoucherSmsNotification implements ShouldQueue
         }
 
         if ($notification->recipient_type === 'receiver') {
-            $copy = $activation->smsCopy($voucher);
-            $message = $copy['receiver'] ?? '';
+            $order = BulkOrder::query()
+                ->with(['customer.corporateProfile'])
+                ->find($notification->bulk_order_id);
+
+            $profile = $order?->customer?->corporateProfile;
+
+            $companyName = trim((string) ($profile?->company_name ?? ''));
+            $companyPhone = trim((string) ($profile?->company_phone ?? ''));
+
+            if ($companyName === '' || $companyPhone === '') {
+                $this->markFailed(
+                    'Corporate company name or company phone is missing.'
+                );
+                return;
+            }
+
+            $message = $activation->bulkReceiverSmsCopy(
+                $voucher,
+                $companyName,
+                $companyPhone
+            );
         } else {
             $message = $this->senderOrderSummary($notification);
         }
@@ -142,7 +161,12 @@ class SendBulkVoucherSmsNotification implements ShouldQueue
             $total += (int) $item->requested_amount;
         }
 
-        return "Bonjour, votre commande MamboPay de {$count} coupon(s), pour un total de {$total} FCFA, a été traitée. Les bénéficiaires recevront leurs coupons par SMS. Merci d'avoir choisi MamboPay.";
+        $voucherLabel = $count === 1 ? 'bon' : 'bons';
+
+        return "Bonne nouvelle ! Votre commande MamboPay de {$count} {$voucherLabel} d’achat, "
+            . "pour un montant total de {$total} FCFA, a été traitée avec succès.\n"
+            . "Les bénéficiaires recevront leurs bons d’achat ou chèques-cadeaux directement par SMS.\n"
+            . "Merci d’avoir choisi MamboPay.";
     }
 
     private function markFailed(string $reason): void

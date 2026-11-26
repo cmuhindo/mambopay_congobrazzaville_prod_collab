@@ -41,6 +41,11 @@ class Kernel extends ConsoleKernel {
             ->everyMinute()
             ->withoutOverlapping(5)
             ->timezone('Africa/Brazzaville');
+
+        $schedule->command('customer-voucher-batch-sms:recover-queued')
+            ->everyMinute()
+            ->withoutOverlapping(5)
+            ->timezone('Africa/Brazzaville');
     }
 
     /**

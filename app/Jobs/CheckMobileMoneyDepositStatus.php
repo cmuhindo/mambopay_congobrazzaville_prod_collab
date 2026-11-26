@@ -92,6 +92,17 @@ class CheckMobileMoneyDepositStatus implements ShouldQueue
             return;
         }
 
+        // MULTIPLE vouchers must never fall through to the legacy SINGLE handler.
+        // Only a pending payout may finalize a Group Voucher.
+        if ($originalVoucher->voucher_type === 'MULTIPLE') {
+            if ($redemption->status === 'PENDING_PAYOUT') {
+                $this->handleMultipleVoucherSuccess($data);
+            }
+
+            // Already finalized or otherwise not pending: do not process again.
+            return;
+        }
+
         // === Validate voucher category exists (safety) ===
         if (! \DB::table('voucher_categories')->where('id', $originalVoucher->voucher_id)->exists()) {
             Log::emergency("Voucher category missing!", [
@@ -129,7 +140,7 @@ class CheckMobileMoneyDepositStatus implements ShouldQueue
                 'agent_name' => $redemption->agent_name,
             ]);
 
-            $this->sendFullRedemptionSms($originalVoucher, $redemption->amount, $redemption->agent_msisdn);
+            $this->sendFullRedemptionSms($originalVoucher, $redemption->amount, $redemption->agent_msisdn, $redemption->redeemed_category_name);
 
         } else {
             // === PARTIAL REDEMPTION ===
@@ -198,7 +209,174 @@ class CheckMobileMoneyDepositStatus implements ShouldQueue
                 $redemption->amount,
                 $newVoucherCode,
                 $remaining,
-                $redemption->agent_msisdn
+                $redemption->agent_msisdn,
+                $redemption->redeemed_category_name
+            );
+        }
+    }
+
+    private function handleMultipleVoucherSuccess($data)
+    {
+        $result = \DB::transaction(function () use ($data) {
+            $redemption = VoucherRedemption::where('ext_id', $this->xReferenceId)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$redemption || $redemption->status !== 'PENDING_PAYOUT') {
+                return null;
+            }
+
+            $originalVoucher = CustomerVoucher::where(
+                'voucher_code',
+                $redemption->voucher_code
+            )->lockForUpdate()->first();
+
+            if (!$originalVoucher || $originalVoucher->voucher_type !== 'MULTIPLE') {
+                Log::error('MULTIPLE voucher payout success could not resolve original voucher', [
+                    'ext_id' => $this->xReferenceId,
+                    'voucher_code' => $redemption->voucher_code,
+                ]);
+                return null;
+            }
+
+            $amount = (float) $redemption->amount;
+            $voucherBalance = (float) $originalVoucher->amount;
+
+            if ($amount <= 0 || $amount > $voucherBalance) {
+                Log::critical('MULTIPLE voucher payout amount is inconsistent with voucher balance', [
+                    'ext_id' => $this->xReferenceId,
+                    'redemption_amount' => $amount,
+                    'voucher_balance' => $voucherBalance,
+                ]);
+                return null;
+            }
+
+            $paidAmount = $data['amount'] ?? $redemption->amount;
+            $momoTxnId = $data['financialTransactionId'] ?? 'N/A';
+            $timestamp = now()->timestamp;
+
+            $isFullRedemption = $amount >= $voucherBalance;
+
+            $redemption->update([
+                'status' => 'PAYOUT SUCCESSFUL',
+                'txn_id' => "MTN Txn ID: {$momoTxnId}, Amount: {$paidAmount}",
+            ]);
+
+            if ($isFullRedemption) {
+                $originalVoucher->update([
+                    'status' => 'fully_redeemed',
+                    'current_state' => 'fully_redeemed',
+                    'status_message' => 'Utilisé',
+                    'voucher_code' => $originalVoucher->voucher_code . "_fully_redeemed_{$timestamp}",
+                    'payment_method' => 'MTN Mobile Money',
+                    'payment_provider' => 'MTN CongoBrazzaville',
+                    'transaction_status' => "redeemed {$redemption->amount}",
+                    'merchant_msisdn' => $redemption->agent_msisdn,
+                    'merchant_name' => $redemption->merchant_name,
+                    'agent_msisdn' => $redemption->agent_msisdn,
+                    'agent_name' => $redemption->agent_name,
+                ]);
+
+                return [
+                'type' => 'full',
+                    'voucher' => $originalVoucher,
+                    'amount' => $redemption->amount,
+                    'agent_msisdn' => $redemption->agent_msisdn,
+                
+                'redeemed_category_name' => $redemption->redeemed_category_name,
+            ];
+            }
+
+            $remaining = round($voucherBalance - $amount, 2);
+            $newVoucherCode = $redemption->remainder_voucher_code ?: $this->generateUniqueVoucherCode();
+
+            $remainderVoucher = CustomerVoucher::create([
+                'voucher_id' => $originalVoucher->voucher_id,
+                'voucher_type' => 'MULTIPLE',
+                'voucher_expiry_date' => $originalVoucher->voucher_expiry_date,
+                'session_identifier' => $originalVoucher->session_identifier,
+                'journey_identifier' => $originalVoucher->journey_identifier,
+                'coupon_name' => $originalVoucher->coupon_name,
+                'sender_msisdn' => $originalVoucher->sender_msisdn,
+                'merchant_locked' => $originalVoucher->merchant_locked,
+                'locked_merchant_id' => $originalVoucher->locked_merchant_id,
+                'customer_name' => $originalVoucher->customer_name,
+                'receiver_msisdn' => $originalVoucher->receiver_msisdn,
+                'voucher_name' => $originalVoucher->voucher_name,
+                'voucher_code' => $newVoucherCode,
+                'amount' => $remaining,
+                'initial_amount' => $remaining,
+                'topup_total_amount' => 0,
+                'topup_count' => 0,
+                'last_topup_at' => null,
+                'balance_version' => 1,
+                'custom_message' => $originalVoucher->custom_message,
+                'schedule_enabled' => $originalVoucher->schedule_enabled,
+                'scheduled_for' => $originalVoucher->scheduled_for,
+                'activated_at' => $originalVoucher->activated_at,
+                'availability_status' => $originalVoucher->availability_status,
+                'status' => 'active',
+                'current_state' => 'active',
+                'merchant_id' => $originalVoucher->merchant_id,
+                'merchant_name' => $originalVoucher->merchant_name,
+                'agent_msisdn' => $redemption->agent_msisdn,
+                'agent_name' => $redemption->agent_name,
+                'status_message' => 'Active',
+            ]);
+
+            foreach ($originalVoucher->categories()->get() as $category) {
+                CustomerVoucherCategory::create([
+                    'customer_voucher_id' => $remainderVoucher->id,
+                    'category_id' => $category->category_id,
+                    'category_name' => $category->category_name,
+                    'merchant_id' => $category->merchant_id,
+                    'merchant_name' => $category->merchant_name,
+                ]);
+            }
+
+            $originalVoucher->update([
+                'status' => 'partially_redeemed',
+                'current_state' => 'partially_redeemed',
+                'voucher_code' => $originalVoucher->voucher_code . "_partially_redeemed_{$timestamp}",
+                'payment_method' => 'MTN Mobile Money',
+                'payment_provider' => 'MTN CongoBrazzaville',
+                'transaction_status' => "redeemed {$redemption->amount}",
+                'merchant_msisdn' => $redemption->agent_msisdn,
+                'merchant_name' => $redemption->merchant_name,
+                'agent_msisdn' => $redemption->agent_msisdn,
+                'agent_name' => $redemption->agent_name,
+            ]);
+
+            return [
+                'type' => 'partial',
+                'voucher' => $originalVoucher,
+                'amount' => $redemption->amount,
+                'new_code' => $newVoucherCode,
+                'remaining' => $remaining,
+                'agent_msisdn' => $redemption->agent_msisdn,
+                'redeemed_category_name' => $redemption->redeemed_category_name,
+            ];
+        });
+
+        if (!$result) {
+            return;
+        }
+
+        if ($result['type'] === 'full') {
+            $this->sendFullRedemptionSms(
+                $result['voucher'],
+                $result['amount'],
+                $result['agent_msisdn'],
+                $result['redeemed_category_name'] ?? null
+            );
+        } else {
+            $this->sendPartialRedemptionSms(
+                $result['voucher'],
+                $result['amount'],
+                $result['new_code'],
+                $result['remaining'],
+                $result['agent_msisdn'],
+                $result['redeemed_category_name']
             );
         }
     }
@@ -226,39 +404,58 @@ class CheckMobileMoneyDepositStatus implements ShouldQueue
     }
 
     // === SMS METHODS ===
-    private function sendFullRedemptionSms($voucher, $amount, $agentMsisdn)
+    private function sendFullRedemptionSms($voucher, $amount, $agentMsisdn, $redeemedCategory = null)
     {
+        $categoryName = trim((string) $redeemedCategory);
+        $categoryName = $categoryName !== '' ? $categoryName : $voucher->voucher_name;
         $this->sendSms(
             $voucher->receiver_msisdn,
-            "Felicitations! vous avez utilisé la totalité de votre MAMBOPAY {$voucher->voucher_name} pour la somme de {$amount} FCFA. MamboPay était heureux de vous servir."
+            "Felicitations! vous avez utilisé la totalité de votre MAMBOPAY {$categoryName} pour la somme de {$amount} FCFA. MamboPay était heureux de vous servir.\nMamboPay : Offrons autrement et sourions ensemble !"
         );
 
         $this->sendSms(
             $voucher->sender_msisdn,
-            "Bravo! vous venez d’apporter un sourire au {$voucher->receiver_msisdn}. Votre geste d’amour {$voucher->voucher_name} vient d’etre entièrement utilisé chez {$voucher->merchant_name} pour un montant de {$amount} FCFA. MamboPay etait heureux de vous servir"
+            "Mission accomplie ! Vous avez apporter  un sourire au {$voucher->receiver_msisdn}. Votre geste d’amour {$categoryName} vient d’être entièrement utilisé chez {$voucher->merchant_name} pour un montant de {$amount} FCFA.\nMamboPay : Offrons autrement et sourions ensemble !"
         );
 
         $this->sendSms(
             $agentMsisdn,
-            "Bonjour, vous avez reçu {$amount} FCFA suite a l’encaissement du coupon {$voucher->voucher_name}. envoyé depuis le numéro {$voucher->receiver_msisdn}. Merci d’avoir choisi MamboPay."
+            "Bonne nouvelle, vous avez reçu {$amount} FCFA suite à l’encaissement du bon d’achat Mambopay {$voucher->voucher_name}, envoyé depuis le numéro {$voucher->receiver_msisdn}. MamboPay vous remercie pour la confiance."
         );
     }
 
-    private function sendPartialRedemptionSms($voucher, $amount, $newCode, $remaining, $agentMsisdn)
+    private function sendPartialRedemptionSms($voucher, $amount, $newCode, $remaining, $agentMsisdn, $redeemedCategory = null)
     {
-        $this->sendSms(
-            $voucher->receiver_msisdn,
-            "Bravo!, vous avez partiellement utilisé votre MAMBOPAY {$voucher->coupon_name} a hauteur de {$amount} FCFA. Votre nouveau code coupon est : {$newCode} pour un solde de {$remaining} FCFA. MamboPay reste à votre service"
-        );
+        // Use the category recorded for this specific redemption.
+        // Never substitute another category from the original multi-category voucher.
+        $categoryName = trim((string) $redeemedCategory);
+
+        $categoryDescription = $categoryName !== ''
+            ? "Votre MamboPay {$categoryName}"
+            : "Votre bon d’achat MamboPay";
+
+        $redeemedAmount = number_format((float) $amount, 0, ',', ' ');
+        $remainingBalance = number_format((float) $remaining, 0, ',', ' ');
+
+        $beneficiaryMessage = "Bravo ! {$categoryDescription} vient d’être partiellement utilisé pour un montant de {$redeemedAmount} FCFA.\n"
+            . "Votre nouveau solde est de {$remainingBalance} FCFA et votre nouveau code Mambopay : {$newCode}.\n"
+            . "Continuez à profiter de vos MamboPay !\n"
+            . "MamboPay : Offrons autrement et sourions ensemble !";
 
         $this->sendSms(
+            $voucher->receiver_msisdn,
+            $beneficiaryMessage
+        );
+
+        // Preserve the existing sender and merchant notifications.
+        $this->sendSms(
             $voucher->sender_msisdn,
-            "Bravo! vous venez d’apporter un sourire au {$voucher->receiver_msisdn}. Votre geste d’amour {$voucher->voucher_name} vient d’etre partiellement utilisé chez {$voucher->merchant_name} pour un montant de {$amount} FCFA. MamboPay vous en Félicite"
+            "Mission accomplie! Vous venez d’apporter un sourire au {$voucher->receiver_msisdn}. Votre geste d’amour {$categoryName} vient d’être partiellement utilisé chez {$voucher->merchant_name} pour un montant de {$amount} FCFA.\nMamboPay: Offrons autrement et sourions ensemble !"
         );
 
         $this->sendSms(
             $agentMsisdn,
-            "Bonjour, vous avez reçu {$amount} FCFA suite a l’encaissement du coupon {$voucher->voucher_name}. envoyé depuis le numéro {$voucher->receiver_msisdn}. Merci d’avoir choisi MamboPay."
+            "Bonne nouvelle, vous avez reçu {$amount} FCFA suite à l’encaissement du bon d’achat Mambopay {$voucher->voucher_name}, envoyé depuis le numéro {$voucher->receiver_msisdn}. MamboPay vous remercie pour la confiance."
         );
     }
 
@@ -272,28 +469,62 @@ class CheckMobileMoneyDepositStatus implements ShouldQueue
 
     private function sendSms($msisdn, $message)
     {
-        $msisdn = preg_replace('/\D/', '', $msisdn);
-        if (empty($msisdn) || strlen($msisdn) < 10) {
-            Log::warning("Invalid MSISDN for SMS", ['msisdn' => $msisdn]);
-            return;
-        }
-
         try {
-            $client = new Client(['verify' => false]);
-            $client->post('https://sms.mtncongo.net/api/sms/', [
-                'headers' => [
-                    'Authorization' => 'Token a48cefc8d43d72b78343687829a12a8bf2b3957a',
-                    'Content-Type' => 'application/json',
-                ],
-                'json' => [
-                    'msg' => $message,
-                    'sender' => 'MamboPay',
-                    'receivers' => $msisdn,
-                ],
+            // Use the same validated MTN SMS adapter as top-ups and group vouchers.
+            $receiver = preg_replace('/[\\s().-]+/', '', trim((string) $msisdn));
+
+            if (!is_string($receiver) || $receiver === '') {
+                Log::warning('Redemption SMS rejected locally: empty recipient', [
+                    'redemption_reference' => $this->xReferenceId,
+                ]);
+                return;
+            }
+
+            // Stable per-redemption/per-recipient/message reference.
+            // This is for traceability; ambiguous outcomes are never automatically resent.
+            $reference = 'MAMBO-RED-'
+                . substr(hash(
+                    'sha256',
+                    (string) $this->xReferenceId . '|' . $receiver . '|' . $message
+                ), 0, 32);
+
+            $result = app(\App\Services\Bulk\BulkSmsProviderAdapter::class)
+                ->send($receiver, $message, $reference);
+
+            $outcome = $result['outcome'] ?? 'ambiguous';
+            $providerId = trim((string) ($result['provider_message_id'] ?? ''));
+            $error = (string) ($result['error'] ?? '');
+
+            if ($outcome === 'accepted' && $providerId !== '') {
+                Log::info('Redemption SMS accepted by provider', [
+                    'redemption_reference' => $this->xReferenceId,
+                    'sms_reference' => $reference,
+                    'provider_message_id' => $providerId,
+                ]);
+                return;
+            }
+
+            if ($outcome === 'rejected') {
+                Log::warning('Redemption SMS explicitly rejected by provider', [
+                    'redemption_reference' => $this->xReferenceId,
+                    'sms_reference' => $reference,
+                    'error' => $error,
+                ]);
+                return;
+            }
+
+            // Provider may have received the SMS. Do not automatically resend.
+            Log::warning('Redemption SMS outcome ambiguous; manual reconciliation required', [
+                'redemption_reference' => $this->xReferenceId,
+                'sms_reference' => $reference,
+                'error' => $error,
             ]);
-            Log::info("SMS sent successfully", ['to' => $msisdn, 'msg' => $message]);
-        } catch (\Exception $e) {
-            Log::error("SMS failed", ['to' => $msisdn, 'error' => $e->getMessage()]);
+
+        } catch (\Throwable $e) {
+            Log::error('Redemption SMS processing outcome uncertain', [
+                'redemption_reference' => $this->xReferenceId,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 

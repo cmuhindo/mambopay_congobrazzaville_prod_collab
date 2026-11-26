@@ -58,6 +58,26 @@ final class PaidVoucherActivation
         $this->sms->sendSms($voucher->sender_msisdn, $copy['sender']);
     }
 
+    public function bulkReceiverSmsCopy(
+        CustomerVoucher $voucher,
+        string $companyName,
+        string $companyPhone
+    ): string {
+        $couponName = $voucher->coupon_name ?: $voucher->voucher_name;
+        $amount = $voucher->amount;
+        $voucherCode = $voucher->voucher_code;
+        $expiry = $voucher->voucher_expiry_date;
+
+        $locked = $voucher->merchant_locked === 'true'
+            || $voucher->merchant_locked === true;
+
+        $merchantName = $locked
+            ? $voucher->merchant_name
+            : 'Tous les Marchands';
+
+        return "Bonne nouvelle ! Vous avez reçu un bon d’achat MamboPay {$couponName} d'une valeur de {$amount} FCFA, offert par {$companyName} ({$companyPhone}), à utiliser chez {$merchantName}. Votre Code : {$voucherCode}. Valable jusqu'au {$expiry}.";
+    }
+
     public function smsCopy(CustomerVoucher $voucher): array
     {
 

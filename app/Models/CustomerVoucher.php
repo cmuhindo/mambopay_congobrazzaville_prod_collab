@@ -70,6 +70,12 @@ class CustomerVoucher extends Model
         'activated_at' => 'datetime',
     ];
 
+    public function displayedPersonalMessage(): ?string
+    {
+        $message = trim((string) ($this->custom_message ?? ""));
+        return $message === "" ? null : $message;
+    }
+
     public function categories()
     {
         return $this->hasMany(CustomerVoucherCategory::class, 'customer_voucher_id');

@@ -327,7 +327,7 @@ final class BulkOrderFulfilmentService
             'merchant_name' => $locked ? $merchant->merchant_name : VoucherIssuanceTarget::CATEGORY_WIDE_MERCHANT_NAME,
             'merchant_id' => $locked ? $merchant->id : null,
             'voucher_expiry_date' => now()->addDays((int) $validity->no_of_days),
-            'personal_message' => $item->personal_message,
+            'custom_message' => $item->personal_message,
         ];
 
         $attributes = EvoucherLedgerPersistence::onlyExisting('customer_vouchers', $attributes);

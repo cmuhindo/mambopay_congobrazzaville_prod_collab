@@ -27,6 +27,27 @@ class WebAdminAuthServiceProvider extends ServiceProvider
         ['GET', 'api/v1/me/capabilities'],
     ];
 
+    /**
+     * @var list<array{0: string, 1: string}>
+     */
+    public const MANAGEMENT_ROUTES = [
+        ['GET', 'api/v1/users'],
+        ['GET', 'api/v1/users/{id}'],
+        ['POST', 'api/v1/users'],
+        ['PUT', 'api/v1/users/{id}'],
+        ['PUT', 'api/v1/users/{id}/status'],
+        ['POST', 'api/v1/users/{id}/password/reset'],
+        ['GET', 'api/v1/roles/catalog'],
+        ['GET', 'api/v1/roles'],
+        ['POST', 'api/v1/roles'],
+        ['GET', 'api/v1/roles/{id}'],
+        ['PUT', 'api/v1/roles/{id}'],
+        ['PUT', 'api/v1/roles/{id}/capabilities'],
+        ['DELETE', 'api/v1/roles/{id}'],
+        ['GET', 'api/v1/settings'],
+        ['PUT', 'api/v1/settings'],
+    ];
+
     public function boot(): void
     {
         RateLimiter::for('web-admin-login', function (Request $request) {
@@ -65,6 +86,31 @@ class WebAdminAuthServiceProvider extends ServiceProvider
         }
 
         $router->middleware('api')->prefix('api')->group(base_path('routes/web_admin_auth.php'));
+        $router->getRoutes()->refreshNameLookups();
+        $router->getRoutes()->refreshActionLookups();
+
+        // Check management collisions separately: they must never suppress
+        // the already-registered login/logout/capabilities routes.
+        $existing = $router->getRoutes()->getRoutesByMethod();
+        $managementCollisions = [];
+
+        foreach (self::MANAGEMENT_ROUTES as [$method, $uri]) {
+            if (isset($existing[$method][$uri])) {
+                $managementCollisions[] = $method.' '.$uri;
+            }
+        }
+
+        if ($managementCollisions !== [] && ! $allowOverride) {
+            Log::warning('Web admin management routes were not registered: paths already in use.', [
+                'paths' => $managementCollisions,
+            ]);
+
+            return true;
+        }
+
+        $router->middleware('api')->prefix('api')->group(
+            base_path('routes/web_admin_management.php')
+        );
         $router->getRoutes()->refreshNameLookups();
         $router->getRoutes()->refreshActionLookups();
 

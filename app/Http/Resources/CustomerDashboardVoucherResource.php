@@ -8,7 +8,6 @@ use App\Support\EvoucherLedgerPersistence;
 use App\Support\XafAmount;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
-use Illuminate\Support\Facades\Schema;
 
 class CustomerDashboardVoucherResource extends JsonResource
 {
@@ -22,6 +21,15 @@ class CustomerDashboardVoucherResource extends JsonResource
                 ? null
                 : (int) $this->parent_voucher_id,
             'voucher_name' => $this->voucher_name,
+            'voucher_type' => $this->voucher_type,
+            'categories' => $this->whenLoaded('categories', fn () => $this->categories
+                ->map(fn ($category) => [
+                    'category_id' => (int) $category->category_id,
+                    'category_name' => $category->category_name,
+                    'merchant_id' => $category->merchant_id === null
+                        ? null : (int) $category->merchant_id,
+                    'merchant_name' => $category->merchant_name,
+                ])->values()),
             'coupon_name' => $this->coupon_name,
             'amount' => XafAmount::wholeUnits($this->amount),
             'status' => $this->status,
@@ -120,13 +128,7 @@ class CustomerDashboardVoucherResource extends JsonResource
 
     private function displayedPersonalMessageForDashboard(): ?string
     {
-        if (! Schema::hasColumn($this->resource->getTable(), 'personal_message')) {
-            return null;
-        }
-
-        $text = trim((string) ($this->personal_message ?? ''));
-
-        return $text === '' ? null : $text;
+        return $this->resource->displayedPersonalMessage();
     }
 
     private function displayedRedeemableAtForDashboard(): string

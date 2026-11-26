@@ -159,4 +159,134 @@ class BulkPaymentSafetyTest extends TestCase
         );
     }
 
+
+    public function test_successful_status_missing_amount_requires_reconciliation(): void
+    {
+        $result = BulkCollectionStatus::fromProvider(
+            [
+                'status' => 'SUCCESSFUL',
+                'reference_id' => '11111111-1111-4111-8111-111111111111',
+                'currency' => 'XAF',
+            ],
+            1555,
+            'XAF',
+            '11111111-1111-4111-8111-111111111111'
+        );
+
+        $this->assertSame(
+            BulkOrderPayment::RECONCILIATION_REQUIRED,
+            $result
+        );
+    }
+
+    public function test_successful_status_missing_currency_requires_reconciliation(): void
+    {
+        $result = BulkCollectionStatus::fromProvider(
+            [
+                'status' => 'SUCCESSFUL',
+                'reference_id' => '11111111-1111-4111-8111-111111111111',
+                'amount' => '1555',
+            ],
+            1555,
+            'XAF',
+            '11111111-1111-4111-8111-111111111111'
+        );
+
+        $this->assertSame(
+            BulkOrderPayment::RECONCILIATION_REQUIRED,
+            $result
+        );
+    }
+
+    public function test_successful_status_without_reference_or_lookup_requires_reconciliation(): void
+    {
+        $result = BulkCollectionStatus::fromProvider(
+            [
+                'status' => 'SUCCESSFUL',
+                'amount' => '1555',
+                'currency' => 'XAF',
+            ],
+            1555,
+            'XAF',
+            '11111111-1111-4111-8111-111111111111'
+        );
+
+        $this->assertSame(
+            BulkOrderPayment::RECONCILIATION_REQUIRED,
+            $result
+        );
+    }
+
+    public function test_pending_provider_status_remains_pending(): void
+    {
+        $result = BulkCollectionStatus::fromProvider(
+            [
+                'status' => 'PENDING',
+                'amount' => '1555',
+                'currency' => 'XAF',
+                'reference_id' => '11111111-1111-4111-8111-111111111111',
+            ],
+            1555,
+            'XAF',
+            '11111111-1111-4111-8111-111111111111'
+        );
+
+        $this->assertSame(BulkOrderPayment::PENDING, $result);
+    }
+
+    public function test_exact_failed_status_is_failed(): void
+    {
+        $result = BulkCollectionStatus::fromProvider(
+            [
+                'status' => 'FAILED',
+                'reference_id' => '11111111-1111-4111-8111-111111111111',
+            ],
+            1555,
+            'XAF',
+            '11111111-1111-4111-8111-111111111111'
+        );
+
+        $this->assertSame(BulkOrderPayment::FAILED, $result);
+    }
+
+    public function test_success_status_is_not_treated_as_successful_confirmation(): void
+    {
+        $result = BulkCollectionStatus::fromProvider(
+            [
+                'status' => 'SUCCESS',
+                'reference_id' => '11111111-1111-4111-8111-111111111111',
+                'amount' => '1555',
+                'currency' => 'XAF',
+            ],
+            1555,
+            'XAF',
+            '11111111-1111-4111-8111-111111111111'
+        );
+
+        $this->assertSame(
+            BulkOrderPayment::RECONCILIATION_REQUIRED,
+            $result
+        );
+    }
+
+    public function test_completed_status_is_not_treated_as_successful_confirmation(): void
+    {
+        $result = BulkCollectionStatus::fromProvider(
+            [
+                'status' => 'COMPLETED',
+                'reference_id' => '11111111-1111-4111-8111-111111111111',
+                'amount' => '1555',
+                'currency' => 'XAF',
+            ],
+            1555,
+            'XAF',
+            '11111111-1111-4111-8111-111111111111'
+        );
+
+        $this->assertSame(
+            BulkOrderPayment::RECONCILIATION_REQUIRED,
+            $result
+        );
+    }
+
 }

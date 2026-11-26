@@ -109,6 +109,9 @@ final class BulkSmsProviderAdapter
                 'content_type' => $response->header('Content-Type'),
                 'response_fields' => array_keys($body),
                 'provider_status' => $status,
+                'provider_result' => isset($body['resultat']) && is_scalar($body['resultat'])
+                    ? substr((string) $body['resultat'], 0, 300)
+                    : null,
                 'provider_id_present' => $providerId !== '',
             ]
         );

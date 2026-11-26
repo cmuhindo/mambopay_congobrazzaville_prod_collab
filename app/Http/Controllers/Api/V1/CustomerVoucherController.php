@@ -475,48 +475,59 @@ class CustomerVoucherController extends Controller
 
             */
 
-            // Category-specific merchant lock for Multiple Vouchers.
-            // For Single Vouchers, fall back to the existing master-table lock fields.
-            $categoryLink = strtoupper((string) $voucher_to_be_redeemed->voucher_type) === 'MULTIPLE'
-                ? $voucher_to_be_redeemed->categories()
-                    ->where('category_id', $agent->category->id)
-                    ->first()
-                : null;
+            // MULTIPLE: merchant restrictions belong to each category association.
+// A null merchant_id means unrestricted within that category.
+// SINGLE: preserve the existing master voucher merchant lock.
+$isMultiple = strtoupper((string) $voucher_to_be_redeemed->voucher_type) === 'MULTIPLE';
 
-            $lockedMerchantId = $categoryLink?->merchant_id
-                ?: (is_numeric($voucher_to_be_redeemed->merchant_id)
-                    ? (int) $voucher_to_be_redeemed->merchant_id
-                    : null);
+$categoryLink = $isMultiple
+    ? $voucher_to_be_redeemed->categories()
+        ->where('category_id', $agent->category->id)
+        ->first()
+    : null;
 
-            $merchantIsLocked = $categoryLink?->merchant_id !== null
-                ? true
-                : filter_var(
-                    $voucher_to_be_redeemed->merchant_locked,
-                    FILTER_VALIDATE_BOOLEAN
-                  );
+if ($isMultiple) {
+    $merchantIsLocked = $categoryLink !== null
+        && $categoryLink->merchant_id !== null;
 
-            if ($merchantIsLocked && (!$lockedMerchantId || (int) $lockedMerchantId !== (int) $agent->merchant_id)) {
-                $response = [
-                    'arguments' => [
-                        [
-                            'key' => ['value' => 'redeem_voucher_by_customer_result'],
-                            'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'],
-                        ],
-                    ],
-                ];
+    $lockedMerchantId = $merchantIsLocked
+        ? (int) $categoryLink->merchant_id
+        : null;
+} else {
+    $merchantIsLocked = filter_var(
+        $voucher_to_be_redeemed->merchant_locked,
+        FILTER_VALIDATE_BOOLEAN
+    );
 
-                Log::info('redeemVoucher - Merchant lock mismatch', [
-                    'voucher_type' => $voucher_to_be_redeemed->voucher_type,
-                    'agent_category' => $agent->category->id ?? null,
-                    'voucher_category' => $voucher_to_be_redeemed->voucher_id,
-                    'locked_merchant_id' => $lockedMerchantId,
-                    'agent_merchant_id' => $agent->merchant_id,
-                    'agent_code' => $agent->agent_code,
-                    'voucher_code' => $voucher_to_be_redeemed->voucher_code,
-                ]);
+    $lockedMerchantId = is_numeric($voucher_to_be_redeemed->merchant_id)
+        ? (int) $voucher_to_be_redeemed->merchant_id
+        : null;
+}
 
-                return response()->json($response, 200);
-            }
+if (
+    $merchantIsLocked
+    && (!$lockedMerchantId || (int) $lockedMerchantId !== (int) $agent->merchant_id)
+) {
+    $response = [
+        'arguments' => [
+            [
+                'key' => ['value' => 'redeem_voucher_by_customer_result'],
+                'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'],
+            ],
+        ],
+    ];
+
+    Log::info('redeemVoucherByCustomer - Merchant lock mismatch', [
+        'voucher_type' => $voucher_to_be_redeemed->voucher_type,
+        'agent_category' => $agent->category->id ?? null,
+        'locked_merchant_id' => $lockedMerchantId,
+        'agent_merchant_id' => $agent->merchant_id,
+        'agent_code' => $agent->agent_code,
+        'voucher_code' => $voucher_to_be_redeemed->voucher_code,
+    ]);
+
+    return response()->json($response, 200);
+}
 
 
 
@@ -537,6 +548,7 @@ class CustomerVoucherController extends Controller
         // === CREATE PENDING REDEMPTION ===
         $ext_id_txn_tracker = Uuid::uuid4()->toString();
         $agentMsisdn = $agent->msisdn;
+        $newVoucherCode = $amount < $voucher->amount ? $this->generateUniqueVoucherCode() : null;
 
         VoucherRedemption::create([
             'voucher_name' => $voucher->voucher_name,
@@ -550,6 +562,8 @@ class CustomerVoucherController extends Controller
             'txn_id' => $this->generateTransactionId(),
             'ext_id' => $ext_id_txn_tracker,
             'status' => 'PENDING_PAYOUT',
+            'remainder_voucher_code' => $newVoucherCode,
+            'redeemed_category_name' => $agent->category->category_name ?? $voucher->voucher_name,
         ]);
 
         // === FIND COLLECTION MSISDN ===
@@ -565,7 +579,7 @@ class CustomerVoucherController extends Controller
         }
 
         // === RETURN PENDING TO USSD ===
-        $newVoucherCode = $amount < $voucher->amount ? $this->generateUniqueVoucherCode() : 'N/A';
+        $newVoucherCode = $newVoucherCode ?? 'N/A';
         $newVoucherAmount = $amount < $voucher->amount ? ($voucher->amount - $amount) : 'N/A';
 
 
@@ -4257,7 +4271,12 @@ class CustomerVoucherController extends Controller
                 $sms_message = 'Bonjour, votre coupon '.$voucher->voucher_name.' pour la somme de  ' .$formatted_amount. ' FCFA a été annulé par ' .$voucher->sender_msisdn. '. Merci d’avoir choisi MamboPay.'; 
                 */
                 
-                $sms_message = 'Bonjour, votre MamboPay '.$voucher->voucher_name.' reçu du ' .$voucher->sender_msisdn. ' pour la somme de ' .$formatted_amount. ' FCFA  vient d’être annulé . Mambopay vous remercie de votre confiance.';
+                $sms_message = 'MamboPay a le regret de vous informer que votre bon d’achat '
+    . $voucher->voucher_name
+    . ', d’une valeur de ' . $formatted_amount
+    . ' FCFA, reçu du ' . $voucher->sender_msisdn
+    . ', vient d’être annulé par la volonté de son émetteur et les fonds renvoyés à l’expéditeur.'
+    . "\nMamboPay : Offrons autrement et sourions ensemble !";
                                 
                 
                 $client = new Client();
@@ -4303,7 +4322,14 @@ class CustomerVoucherController extends Controller
                 $sms_message2 = 'Bonjour, le coupon '.$voucher->voucher_name.' d’une valeur de '.$formatted_amount.' FCFA que vous avez acheté pour le '.$voucher->receiver_msisdn.' a été annulé. Merci d’avoir choisi MamboPay.';
                 */
 
-                $sms_message2 = 'Bonjour, votre geste d’amour '.$voucher->voucher_name.' d’une valeur de ' .$formatted_amount. ' FCFA,  effectué pour le ' .$voucher->receiver_msisdn. ' vient d’être annulé. Merci d’avoir choisi MamboPay.';
+                $sms_message2 = 'MamboPay vous informe que votre geste d’amour '
+    . $voucher->voucher_name
+    . ', d’une valeur de ' . $formatted_amount
+    . ' FCFA, destiné au ' . $voucher->receiver_msisdn
+    . ', vient d’être annulé à votre demande.'
+    . "\nLe montant correspondant a été remboursé sur votre portefeuille mobile."
+    . "\nMamboPay vous remercie pour la confiance."
+    . "\nMamboPay : Offrons autrement et sourions ensemble !";
                 
                                 
                 
@@ -4425,41 +4451,55 @@ class CustomerVoucherController extends Controller
                     return $this->responseError('Voucher introuvable'); // or your own format
                 }
 
-                if ($voucher_to_be_redeemed->voucher_id != $agent->category->id) {
-                    $response = [
-                        'arguments' => [
-                            [
-                                'key' => ['value' => 'redeem_voucher_result'],
-                                'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'], 
-                            ]
-                        ]
-                    ];
+                // Category and merchant eligibility.
+                // MULTIPLE vouchers use their persisted category associations.
+                // SINGLE vouchers retain their existing voucher-level restrictions.
 
-                    Log::info('redeemVoucher - Agent Category Mismatch', [
-                        'agent_category' => $agent_to_redeem->category->id ?? null,
-                        'voucher_category' => $voucher_to_be_redeemed->voucher_id,
-                        'agent_code' => $agent_to_redeem->agent_code,
-                        'voucher_code' => $voucher_to_be_redeemed->voucher_code,
-                    ]);
+                $agentCategoryId = (int) ($agent_to_redeem->category->id ?? 0);
+                $agentMerchantId = (int) ($agent_to_redeem->merchant_id ?? 0);
 
-                    return response()->json($response, 200);
+                $isMultiple = strtoupper((string) $voucher_to_be_redeemed->voucher_type) === 'MULTIPLE';
+
+                if ($isMultiple) {
+                    $categoryLink = $voucher_to_be_redeemed->categories()
+                        ->where('category_id', $agentCategoryId)
+                        ->first();
+
+                    $categoryAllowed = $categoryLink !== null;
+
+                    $merchantAllowed = $categoryAllowed && (
+                        $categoryLink->merchant_id === null ||
+                        (int) $categoryLink->merchant_id === $agentMerchantId
+                    );
+                } else {
+                    $categoryAllowed = $agentCategoryId > 0 &&
+                        (int) $voucher_to_be_redeemed->voucher_id === $agentCategoryId;
+
+                    // Preserve the existing SINGLE voucher merchant-lock rule.
+                    $merchantAllowed = !(
+                        $voucher_to_be_redeemed->merchant_locked == "true" &&
+                        (int) $voucher_to_be_redeemed->merchant_id !== $agentMerchantId
+                    );
                 }
 
-                if ($voucher_to_be_redeemed->merchant_locked=="true" && $voucher_to_be_redeemed->merchant_id != $agent->merchant_id) {
+                if (!$categoryAllowed || !$merchantAllowed) {
                     $response = [
                         'arguments' => [
                             [
                                 'key' => ['value' => 'redeem_voucher_result'],
-                                'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'], 
+                                'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'],
                             ]
                         ]
                     ];
 
-                    Log::info('redeemVoucher - Locked Voucher Agent Category Mismatch', [
-                        'agent_category' => $agent->category->id ?? null,
+                    Log::info('redeemVoucher - Voucher eligibility mismatch', [
+                        'voucher_type' => $voucher_to_be_redeemed->voucher_type,
+                        'agent_category' => $agentCategoryId,
+                        'agent_merchant' => $agentMerchantId,
                         'voucher_category' => $voucher_to_be_redeemed->voucher_id,
-                        'agent_code' => $agent->agent_code,
                         'voucher_code' => $voucher_to_be_redeemed->voucher_code,
+                        'category_allowed' => $categoryAllowed,
+                        'merchant_allowed' => $merchantAllowed,
                     ]);
 
                     return response()->json($response, 200);
@@ -4472,9 +4512,16 @@ class CustomerVoucherController extends Controller
                 }
 
                 // Get merchant & branch info (if any)
-                $agent = $voucher->merchant;
-                $branch = $branchId ? $agent->branches()->find($branchId) : null;
-                $collection_msisdn = $branch ? $branch->collection_msisdn : $agent->collection_msisdn;
+                $merchant = $agent_to_redeem->merchant;
+
+                if (!$merchant) {
+                    return response()->json(['error' => 'Merchant not found.'], 404);
+                }
+
+                $branch = $branchId ? $merchant->branches()->find($branchId) : null;
+                $collection_msisdn = $branch
+                    ? $branch->collection_msisdn
+                    : $merchant->collection_msisdn;
 
                 // Generate tracking IDs
                 $ext_id_txn_tracker = Uuid::uuid4()->toString();
@@ -4487,9 +4534,9 @@ class CustomerVoucherController extends Controller
                     'voucher_code' => $voucher->voucher_code,
                     'amount' => $amount,
                     'collection_msisdn' => $collection_msisdn,
-                    'merchant_name' => $agent->merchant_name,
-                    'merchant_id' => $agent->merchant_id,
-                    'agent_name' => $agent->agent_name ?? 'N/A',
+                    'merchant_name' => $merchant->merchant_name,
+                    'merchant_id' => $merchant->id,
+                    'agent_name' => $agent_to_redeem->agent_name ?? 'N/A',
                     'agent_msisdn' => $agentMsisdn,
                     'txn_id' => $txn_id,
                     'ext_id' => $ext_id_txn_tracker,
@@ -4595,47 +4642,100 @@ class CustomerVoucherController extends Controller
                 return $this->responseError('Voucher introuvable'); // or your own format
             }
 
-            if ($voucher_to_be_redeemed->voucher_id != $agent->category->id) {
-                $response = [
-                    'arguments' => [
-                        [
-                            'key' => ['value' => 'redeem_voucher_via_app_result'],
-                            'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'], 
+            if ($voucher_to_be_redeemed->voucher_type === 'MULTIPLE') {
+                $agentCategoryId = $agent->category->id ?? null;
+
+                $categoryMapping = $agentCategoryId
+                    ? $voucher_to_be_redeemed->categories()
+                        ->where('category_id', $agentCategoryId)
+                        ->first()
+                    : null;
+
+                $categoryAllowed = $categoryMapping !== null;
+
+                if ($categoryAllowed && $categoryMapping->merchant_id !== null) {
+                    $categoryAllowed =
+                        (int) $categoryMapping->merchant_id === (int) $agent->merchant_id;
+                }
+
+                // Retain the voucher-level merchant lock when it is explicitly enabled.
+                if (
+                    $categoryAllowed &&
+                    $categoryMapping->merchant_id === null &&
+                    $voucher_to_be_redeemed->merchant_locked == "true"
+                ) {
+                    $lockedMerchantId = $voucher_to_be_redeemed->locked_merchant_id
+                        ?? $voucher_to_be_redeemed->merchant_id;
+
+                    $categoryAllowed =
+                        (int) $lockedMerchantId === (int) $agent->merchant_id;
+                }
+
+                if (!$categoryAllowed) {
+                    $response = [
+                        'arguments' => [
+                            [
+                                'key' => ['value' => 'redeem_voucher_via_app_result'],
+                                'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'],
+                            ]
                         ]
-                    ]
-                ];
+                    ];
 
-                Log::info('redeemVoucher - Agent Category Mismatch', [
-                    'agent_category' => $agent->category->id ?? null,
-                    'voucher_category' => $voucher_to_be_redeemed->voucher_id,
-                    'agent_code' => $agent->agent_code,
-                    'voucher_code' => $voucher_to_be_redeemed->voucher_code,
-                ]);
+                    Log::info('redeemVoucher - MULTIPLE category/merchant mismatch', [
+                        'agent_category' => $agentCategoryId,
+                        'agent_merchant' => $agent->merchant_id,
+                        'voucher_code' => $voucher_to_be_redeemed->voucher_code,
+                        'mapping_found' => $categoryMapping !== null,
+                        'mapping_merchant' => $categoryMapping->merchant_id ?? null,
+                    ]);
 
-                return response()->json($response, 200);
-            }
-
-            if ($voucher_to_be_redeemed->merchant_locked=="true" && $voucher_to_be_redeemed->merchant_id != $agent->merchant_id) {
-                $response = [
-                    'arguments' => [
-                        [
-                            'key' => ['value' => 'redeem_voucher_via_app_result'],
-                            'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'], 
+                    return response()->json($response, 200);
+                }
+            } else {
+                // Preserve the existing SINGLE voucher eligibility checks.
+                if ($voucher_to_be_redeemed->voucher_id != $agent->category->id) {
+                    $response = [
+                        'arguments' => [
+                            [
+                                'key' => ['value' => 'redeem_voucher_via_app_result'],
+                                'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'],
+                            ]
                         ]
-                    ]
-                ];
+                    ];
 
-                Log::info('redeemVoucher - Locked Voucher Agent Category Mismatch', [
-                    'agent_category' => $agent->category->id ?? null,
-                    'voucher_category' => $voucher_to_be_redeemed->voucher_id,
-                    'agent_code' => $agent->agent_code,
-                    'voucher_code' => $voucher_to_be_redeemed->voucher_code,
-                ]);
+                    Log::info('redeemVoucher - Agent Category Mismatch', [
+                        'agent_category' => $agent->category->id ?? null,
+                        'voucher_category' => $voucher_to_be_redeemed->voucher_id,
+                        'agent_code' => $agent->agent_code,
+                        'voucher_code' => $voucher_to_be_redeemed->voucher_code,
+                    ]);
 
-                return response()->json($response, 200);
+                    return response()->json($response, 200);
+                }
+
+                if (
+                    $voucher_to_be_redeemed->merchant_locked == "true" &&
+                    $voucher_to_be_redeemed->merchant_id != $agent->merchant_id
+                ) {
+                    $response = [
+                        'arguments' => [
+                            [
+                                'key' => ['value' => 'redeem_voucher_via_app_result'],
+                                'value' => ['value' => 'Bon incompatible! Ne peut être encaissé auprès de ce marchand. Merci.'],
+                            ]
+                        ]
+                    ];
+
+                    Log::info('redeemVoucher - Locked Voucher Agent Category Mismatch', [
+                        'agent_category' => $agent->category->id ?? null,
+                        'voucher_category' => $voucher_to_be_redeemed->voucher_id,
+                        'agent_code' => $agent->agent_code,
+                        'voucher_code' => $voucher_to_be_redeemed->voucher_code,
+                    ]);
+
+                    return response()->json($response, 200);
+                }
             }
-
-
 
             $ext_id_check = VoucherRedemption::where('ext_tracking_id', $ext_reference_id)->exists();
             if ($ext_id_check) {
@@ -4783,34 +4883,37 @@ class CustomerVoucherController extends Controller
             // Now, it's safe to access $voucher->voucher_id
             $voucherId = $voucher->voucher_id;
 
-            // Check if the voucher is allowed for the agent's merchant
-            $merchantId = $agent->merchant_id;
+            if ($voucher->voucher_type !== 'MULTIPLE') {
+                // Preserve the existing SINGLE voucher merchant-lock check.
+                $merchantId = $agent->merchant_id;
 
-            $Voucher_isLocked = CustomerVoucher::where('merchant_locked', 'true')
-                            ->where('voucher_code', $voucherCode)
-                            ->where('status', 'active')
-                            ->exists();
+                $Voucher_isLocked = CustomerVoucher::where('merchant_locked', 'true')
+                    ->where('voucher_code', $voucherCode)
+                    ->where('status', 'active')
+                    ->exists();
 
-            if ($Voucher_isLocked) {
-                $isAllowedMerchant = CustomerVoucher::where('merchant_id', $merchantId)
-                            ->where('merchant_locked', 'true')
-                            ->where('voucher_code', $voucherCode)
-                            ->where('status', 'active')
-                            ->exists();
+                if ($Voucher_isLocked) {
+                    $isAllowedMerchant = CustomerVoucher::where('merchant_id', $merchantId)
+                        ->where('merchant_locked', 'true')
+                        ->where('voucher_code', $voucherCode)
+                        ->where('status', 'active')
+                        ->exists();
 
-                if (!$isAllowedMerchant) {
-                    $response = [
-                        'arguments' => [
-                            [
-                                'key' => ['value' => 'redeem_voucher_via_app_result'],
-                                'value' => ['value' => 'code invalide ou agent non autorisé'], // Agent not allowed to redeem AGENT_NOT_ALLOWED
+                    if (!$isAllowedMerchant) {
+                        $response = [
+                            'arguments' => [
+                                [
+                                    'key' => ['value' => 'redeem_voucher_via_app_result'],
+                                    'value' => ['value' => 'code invalide ou agent non autorisé'],
+                                ]
                             ]
-                        ]
-                    ];
-                    Log::info('redeemVoucher - Voucher Locked and Agent Not Allowed', $response);
-                    return response()->json($response, 200);
+                        ];
+
+                        Log::info('redeemVoucher - Voucher Locked and Agent Not Allowed', $response);
+                        return response()->json($response, 200);
+                    }
                 }
-            } 
+            }
 
             // Ensure the redemption amount does not exceed the voucher balance
             if ($amount > $voucher->amount) {
@@ -4865,6 +4968,150 @@ class CustomerVoucherController extends Controller
             $collection_msisdn = $branch->collection_msisdn;
 
 
+
+            if ($voucher->voucher_type === 'MULTIPLE') {
+                if (!is_numeric($amount) || (float) $amount <= 0) {
+                    return response()->json([
+                        'arguments' => [
+                            [
+                                'key' => ['value' => 'redeem_voucher_via_app_result'],
+                                'value' => ['value' => 'FAILED'],
+                            ],
+                            [
+                                'key' => ['value' => 'failure_reason'],
+                                'value' => ['value' => 'Invalid redemption amount.'],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                $pendingRedemption = DB::transaction(function () use (
+                    $voucher,
+                    $agent,
+                    $amount,
+                    $branch,
+                    $ext_reference_id,
+                    $collection_msisdn
+                ) {
+                    $lockedVoucher = CustomerVoucher::whereKey($voucher->id)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if (
+                        !$lockedVoucher ||
+                        $lockedVoucher->voucher_type !== 'MULTIPLE' ||
+                        $lockedVoucher->status !== 'active' ||
+                        $lockedVoucher->current_state !== 'active' ||
+                        (float) $amount > (float) $lockedVoucher->amount
+                    ) {
+                        return null;
+                    }
+
+                    $duplicateExternalReference = VoucherRedemption::where(
+                        'ext_tracking_id',
+                        $ext_reference_id
+                    )->exists();
+
+                    if ($duplicateExternalReference) {
+                        return null;
+                    }
+
+                    $alreadyPending = VoucherRedemption::where(
+                        'voucher_code',
+                        $lockedVoucher->voucher_code
+                    )->where('status', 'PAYOUT_PENDING')
+                        ->lockForUpdate()
+                        ->exists();
+
+                    if ($alreadyPending) {
+                        return false;
+                    }
+
+                    return VoucherRedemption::create([
+                        'voucher_name' => $lockedVoucher->voucher_name,
+                        'voucher_id' => $lockedVoucher->voucher_id,
+                        'voucher_code' => $lockedVoucher->voucher_code,
+                        'amount' => $amount,
+                        'collection_msisdn' => $collection_msisdn,
+                        'merchant_name' => $agent->merchant_name,
+                        'merchant_id' => $agent->merchant_id,
+                        'agent_name' => $agent->agent_name,
+                        'agent_msisdn' => $agent->msisdn,
+                        'txn_id' => $this->generateTransactionId(),
+                        'ext_id' => Uuid::uuid4()->toString(),
+                        'ext_tracking_id' => $ext_reference_id,
+                        'status' => 'PAYOUT_PENDING',
+                    ]);
+                });
+
+                if ($pendingRedemption === false) {
+                    return response()->json([
+                        'arguments' => [
+                            [
+                                'key' => ['value' => 'redeem_voucher_via_app_result'],
+                                'value' => ['value' => 'PROCESSING'],
+                            ],
+                            [
+                                'key' => ['value' => 'success_message'],
+                                'value' => ['value' => 'Une opération est déjà en cours pour ce bon.'],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                if (!$pendingRedemption) {
+                    return response()->json([
+                        'arguments' => [
+                            [
+                                'key' => ['value' => 'redeem_voucher_via_app_result'],
+                                'value' => ['value' => 'FAILED'],
+                            ],
+                            [
+                                'key' => ['value' => 'failure_reason'],
+                                'value' => ['value' => 'Voucher balance or state changed. Please retry.'],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                MakeMobileMoneyDeposit::dispatch(
+                    $collection_msisdn,
+                    $amount,
+                    $pendingRedemption->ext_id
+                );
+
+                CheckMobileMoneyDepositStatus::dispatch(
+                    $pendingRedemption->ext_id
+                )->delay(now()->addSeconds(30));
+
+                Log::info('MULTIPLE voucher redemption submitted for payout', [
+                    'voucher_id' => $voucher->id,
+                    'redemption_id' => $pendingRedemption->id,
+                    'ext_id' => $pendingRedemption->ext_id,
+                    'amount' => $amount,
+                ]);
+
+                return response()->json([
+                    'arguments' => [
+                        [
+                            'key' => ['value' => 'redeem_voucher_via_app_result'],
+                            'value' => ['value' => 'PROCESSING'],
+                        ],
+                        [
+                            'key' => ['value' => 'success_message'],
+                            'value' => ['value' => 'Votre demande de rédemption est en cours de traitement.'],
+                        ],
+                        [
+                            'key' => ['value' => 'transaction_id'],
+                            'value' => ['value' => $pendingRedemption->ext_id],
+                        ],
+                        [
+                            'key' => ['value' => 'ext_reference_id'],
+                            'value' => ['value' => $ext_reference_id],
+                        ],
+                    ],
+                ], 200);
+            }
 
             if ($amount == $voucher->amount) {
                 // Fully redeemed
@@ -4948,7 +5195,7 @@ class CustomerVoucherController extends Controller
 
                 //$sms_message = 'Bonjour, vous avez utilisé la totalité de votre coupon '.$voucher->voucher_name.' pour la somme de  ' .$amount. ' FCFA. Merci d’avoir choisi MamboPay.'; 
 
-                $sms_message = 'Mission accomplie! Vous venez d’apporter un sourire au  '.$voucher->sender_msisdn.' . Votre geste d’amour '.$voucher->voucher_name.' à été entièrement utilisé pour un montant de ' .$amount. ' FCFA.  MamboPay vous  en félicite.';
+                $sms_message = 'Felicitations! vous avez utilisé la totalité de votre MAMBOPAY '.(($agent->category->category_name ?? null) ?: $voucher->voucher_name).' pour la somme de '.$amount.' FCFA. MamboPay était heureux de vous servir.' . "\n" . 'MamboPay : Offrons autrement et sourions ensemble !';
 
                                 
                 
@@ -4995,7 +5242,7 @@ class CustomerVoucherController extends Controller
 
                 //////////////// send SMS 2 ///////////////////////////////////////////////
 
-                $sms_message2 = 'Bonjour, le coupon '.$voucher->voucher_name.' que vous avez acheté pour le '.$voucher->receiver_msisdn.' vient d’être entièrement utilisé chez '.$voucher->merchant_name.' pour un montant de '.$amount.' FCFA. Merci d’avoir choisi MamboPay.';
+                $sms_message2 = 'Mission accomplie ! Vous avez apporter  un sourire au '.$voucher->receiver_msisdn.'. Votre geste d’amour '.(($agent->category->category_name ?? null) ?: $voucher->voucher_name).' vient d’être entièrement utilisé chez '.$voucher->merchant_name.' pour un montant de '.$amount.' FCFA.' . "\n" . 'MamboPay : Offrons autrement et sourions ensemble !';
                                 
                 
                 $client = new Client();
@@ -5146,7 +5393,7 @@ class CustomerVoucherController extends Controller
 
                 //$sms_message = 'Bonjour, vous avez partiellement utilisé votre coupon '.$voucher->coupon_name.' a hauteur de ' .$amount. ' FCFA. Votre nouveau code coupon est : '.$newVoucherCode.' d’une valeur de '.$newVoucherAmount.' FCFA. Merci d’avoir choisi MamboPay.';
 
-                $sms_message = 'Bravo!, vous avez partiellement utilisé votre MAMBOPAY '.$voucher->coupon_name.'  a hauteur de ' . $amount . ' FCFA. Votre nouveau code coupon  est : '.$newVoucherCode.' pour un solde de '.$newVoucherAmount.' FCFA. MamboPay reste à votre service';
+                $sms_message = 'Bravo!, vous avez partiellement utilisé votre MAMBOPAY '.$voucher->coupon_name.' à hauteur de '.$amount.' FCFA. Votre nouveau code coupon est : '.$newVoucherCode.' pour un solde de '.$newVoucherAmount.' FCFA. MamboPay reste à votre service.';
 
                                 
                 
@@ -5193,7 +5440,7 @@ class CustomerVoucherController extends Controller
                 $sms_message2 = 'Bonjour, le coupon '.$voucher->voucher_name.' que vous avez acheté pour le '.$voucher->receiver_msisdn.' vient d’être partiellement utilisé chez '.$voucher->merchant_name.' pour un montant de '.$amount.' FCFA. Merci d’avoir choisi MamboPay.';
                 */
 
-                $sms_message2 = 'Mission accomplie! vous venez d’apporter un sourire au  '.$voucher->receiver_msisdn.' . Votre geste d’amour '.$voucher->voucher_name.' vient d’etre partiellement utilisé chez '.$voucher->merchant_name.' pour un montant de '.$amount.' FCFA.  MamboPay vous en Félicite';
+                $sms_message2 = 'Mission accomplie! Vous venez d’apporter un sourire au '.$voucher->receiver_msisdn.'. Votre geste d’amour '.($agent->category->category_name ?? $voucher->voucher_name).' vient d’être partiellement utilisé chez '.$voucher->merchant_name.' pour un montant de '.$amount.' FCFA.' . "\n" . 'MamboPay: Offrons autrement et sourions ensemble !';
                                 
                 
                 $client = new Client();

@@ -25,6 +25,11 @@ Route::prefix('v1/customer/auth')->group(function () {
 
     Route::post('pin/forgot/request', [WebCustomerAuthController::class, 'requestPinReset'])
         ->middleware('throttle:web-customer-otp');
+    // Backward-compatible reset endpoint used by the Flutter Web client.
+    Route::post('pin/forgot/reset', [WebCustomerAuthController::class, 'resetPin'])
+        ->middleware('throttle:web-customer-otp-verify');
+
+    // Preserve the existing reset endpoint for existing clients.
     Route::post('pin/reset', [WebCustomerAuthController::class, 'resetPin'])
         ->middleware('throttle:web-customer-otp-verify');
 

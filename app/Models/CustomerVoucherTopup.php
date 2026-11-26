@@ -23,7 +23,9 @@ class CustomerVoucherTopup extends Model
         'journey_identifier',
         'completed_at',
         'airtel_poll_count',
-
+        'sms_status',
+        'sms_accepted_at',
+        'sms_error',
     ];
 
     protected $casts = [
@@ -31,7 +33,8 @@ class CustomerVoucherTopup extends Model
         'previous_amount' => 'decimal:2',
         'new_amount' => 'decimal:2',
         'completed_at' => 'datetime',
-         'airtel_poll_count' => 'integer',
+        'sms_accepted_at' => 'datetime',
+        'airtel_poll_count' => 'integer',
     ];
 
     public function voucher()

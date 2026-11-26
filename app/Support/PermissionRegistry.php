@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\User;
+use App\Services\WebAdminAuth\WebAdminCapabilityAdapter;
 
 /**
  * Resolves the effective capabilities and data scope of an authenticated user.
@@ -32,27 +33,7 @@ final class PermissionRegistry
             return [];
         }
 
-        /** @var User $user */
-        $type = (string) $user->user_type;
-
-        if ($type === RoleCatalog::SUPER_ADMIN) {
-            return Capabilities::all();
-        }
-
-        if ($type === RoleCatalog::ADMINISTRATOR) {
-            return Capabilities::allExceptSuperAdminOnly();
-        }
-
-        $granted = RoleCatalog::defaultCapabilities($type);
-
-        $role = $user->role_id !== null ? $user->role : null;
-
-        if ($role !== null && $role->exists) {
-            $granted = array_merge($granted, RoleCatalog::defaultCapabilities($role->slug));
-            $granted = array_merge($granted, $role->permissions->pluck('permission')->all());
-        }
-
-        return Capabilities::filterKnown($granted);
+        return WebAdminCapabilityAdapter::capabilitiesFor($user);
     }
 
     public static function has(?User $user, string $capability): bool
@@ -109,27 +90,21 @@ final class PermissionRegistry
             return PermissionScope::none();
         }
 
-        /** @var User $user */
-        $type = (string) $user->user_type;
+        $capabilities = self::capabilitiesFor($user);
+        $scope = WebAdminCapabilityAdapter::scopeFor($user, $capabilities);
 
-        if (in_array($type, [RoleCatalog::SUPER_ADMIN, RoleCatalog::ADMINISTRATOR], true)) {
-            return PermissionScope::system();
-        }
-
-        $slug = RoleCatalog::isKnown($type)
-            ? $type
-            : ($user->role_id !== null ? (string) $user->role?->slug : null);
-
-        $merchantId = $user->merchant_id !== null ? (int) $user->merchant_id : null;
-        $outletId = $user->outlet_id !== null ? (int) $user->outlet_id : null;
-
-        return match (RoleCatalog::scopeOf($slug)) {
+        return match ($scope['type'] ?? 'none') {
             RoleCatalog::SCOPE_SYSTEM => PermissionScope::system(),
-            RoleCatalog::SCOPE_MERCHANT => $merchantId !== null
-                ? PermissionScope::merchant($merchantId)
+            RoleCatalog::SCOPE_MERCHANT => isset($scope['merchant_id'])
+                ? PermissionScope::merchant((int) $scope['merchant_id'])
                 : PermissionScope::none(),
-            RoleCatalog::SCOPE_OUTLET => ($merchantId !== null && $outletId !== null)
-                ? PermissionScope::outlet($merchantId, $outletId)
+            RoleCatalog::SCOPE_OUTLET => (
+                isset($scope['merchant_id'], $scope['outlet_id'])
+            )
+                ? PermissionScope::outlet(
+                    (int) $scope['merchant_id'],
+                    (int) $scope['outlet_id']
+                )
                 : PermissionScope::none(),
             default => PermissionScope::none(),
         };
