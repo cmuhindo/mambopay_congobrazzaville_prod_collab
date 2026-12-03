@@ -275,6 +275,8 @@ Route::apiResource('customer', CustomerController::class);
         Route::apiResource('voucher-category', VoucherCategoryController::class);
         Route::apiResource('voucher-validity', VoucherValidityController::class)            ->only(['index', 'show', 'store', 'update']);
         Route::apiResource('merchant', MerchantController::class);
+    Route::get('merchant-outlet', [\App\Http\Controllers\Api\V1\MerchantOutletController::class, 'index']);
+        Route::get('merchant-outlet/{id}', [\App\Http\Controllers\Api\V1\MerchantOutletController::class, 'show']);
         Route::post('merchant/{id}/logo', [MerchantController::class, 'uploadLogo']);
         Route::apiResource('voucher-redemption', VoucherRedemptionController::class);
         Route::apiResource('customer-voucher', CustomerVoucherController::class);

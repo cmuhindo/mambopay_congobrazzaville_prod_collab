@@ -70,7 +70,10 @@ final class StagingEvoucherReportingAdapter
 
     // voucher_refunds.status. Does not distinguish cancellation from expiry.
     public const REFUND_OUTCOMES = [
-        'completed' => 'completed',
+        'PAYOUT SUCCESSFUL' => 'successful',
+        'PAYOUT FAILED' => 'failed',
+        // Historical rows with this value have no verified payout outcome.
+        'completed' => 'unverified',
     ];
 
     public const FEE_COLUMNS = ['total_fees', 'commission_fees', 'wallet_collection_fees', 'wallet_payout_fees'];
@@ -93,6 +96,7 @@ final class StagingEvoucherReportingAdapter
         $categories = $this->voucherCategoryCounts($statusRows);
         $redemptions = $this->outcomeTotals('voucher_redemptions', self::REDEMPTION_OUTCOMES);
         $refunds = $this->outcomeTotals('voucher_refunds', self::REFUND_OUTCOMES);
+        $channelCollections = $this->channelCollections();
         $total = array_sum(array_column($statusRows, 'count'));
 
         return [
@@ -117,13 +121,14 @@ final class StagingEvoucherReportingAdapter
                 'total_collected' => null,
                 'redeemed_value' => $redemptions['successful']['amount'],
                 'payout_value' => null,
-                'refunded_value' => $refunds['completed']['amount'],
+                'refunded_value' => $refunds['successful']['amount'],
+                'verified_channel_collections' => $channelCollections,
                 'cancellation_fees' => null,
                 'remaining_value' => null,
                 'fees' => null,
             ],
             'lifecycle' => [
-                'purchase' => ['count' => $total, 'value' => null],
+                'purchase' => ['count' => null, 'value' => null],
                 'collection' => ['count' => null, 'value' => null],
                 'active' => ['count' => $categories['active'], 'value' => null],
                 'partial_redemption' => ['count' => $categories['partially_redeemed'], 'value' => null],
@@ -131,7 +136,7 @@ final class StagingEvoucherReportingAdapter
                 'payout' => ['count' => $redemptions['successful']['count'], 'value' => null],
                 'cancellation' => ['count' => $categories['cancelled'], 'value' => null],
                 'expiry' => ['count' => null, 'value' => null],
-                'refund' => ['count' => $refunds['completed']['count'], 'value' => $refunds['completed']['amount']],
+                'refund' => ['count' => $refunds['successful']['count'], 'value' => $refunds['successful']['amount']],
             ],
             'trends' => [
                 'collection' => null,
@@ -355,6 +360,113 @@ final class StagingEvoucherReportingAdapter
         }
 
         return $list;
+    }
+
+    /**
+     * Verified collection channels. These are deliberately separate from
+     * financial.total_collected, which remains unavailable while individual
+     * purchase collection outcomes can be overwritten by redemption.
+     *
+     * @return array<string, array{count: int|null, collected_amount: int|float|null, face_value: int|float|null}>
+     */
+    private function channelCollections(): array
+    {
+        $batchQuery = $this->connection()->table('customer_voucher_batches as b')
+            ->join('customer_payment_attempts as a', 'a.id', '=', 'b.payment_attempt_id')
+            ->where('b.state', 'issued')
+            ->where('a.status', 'SUCCEEDED')
+            ->where('a.direction', 'COLLECTION')
+            ->whereNotNull('a.completed_at')
+            ->where('a.completed_at', '>=', $this->storageBoundary($this->fromDay))
+            ->where('a.completed_at', '<', $this->storageBoundary($this->toDay->addDay()));
+        if ($this->merchantId !== null) {
+            $batchQuery->where('b.merchant_id', (string) $this->merchantId);
+        }
+        $batch = $batchQuery->selectRaw('COUNT(DISTINCT a.id) AS row_count')
+            ->selectRaw('SUM(a.amount) AS collected_sum')
+            ->selectRaw('SUM(b.voucher_amount * b.recipient_count) AS face_sum')
+            ->first();
+
+        $bulkQuery = $this->connection()->table('bulk_order_payments as p')
+            ->join('bulk_orders as o', 'o.id', '=', 'p.bulk_order_id')
+            ->where('p.state', 'confirmed')
+            ->where('p.updated_at', '>=', $this->storageBoundary($this->fromDay))
+            ->where('p.updated_at', '<', $this->storageBoundary($this->toDay->addDay()));
+        if ($this->merchantId !== null) {
+            $bulkQuery->where('o.merchant_id', $this->merchantId);
+        }
+        $bulk = $bulkQuery->selectRaw('COUNT(DISTINCT p.id) AS row_count')
+            ->selectRaw('SUM(p.provider_amount) AS collected_sum')
+            ->selectRaw('COUNT(p.provider_amount) AS collected_present')
+            ->selectRaw('SUM(p.face_total) AS face_sum')
+            ->first();
+
+        $topupQuery = $this->connection()->table('customer_voucher_topups as t')
+            ->join('customer_vouchers as v', 'v.id', '=', 't.customer_voucher_id')
+            ->where('t.status', 'SUCCEEDED')
+            ->whereNotNull('t.completed_at')
+            ->where('t.completed_at', '>=', $this->storageBoundary($this->fromDay))
+            ->where('t.completed_at', '<', $this->storageBoundary($this->toDay->addDay()));
+        if ($this->merchantId !== null) {
+            $topupQuery->where('v.merchant_id', $this->merchantId);
+        }
+        $topup = $topupQuery->selectRaw('COUNT(DISTINCT t.id) AS row_count')
+            ->selectRaw('SUM(t.amount) AS collected_sum')
+            ->first();
+
+        // Count issued individual vouchers, including redeemed vouchers whose
+        // transaction_status was overwritten during redemption. Group and bulk
+        // vouchers are excluded by their authoritative item links. No amount is
+        // inferred because historical initial_amount values are not certified.
+        $individualQuery = $this->windowed('customer_vouchers as v')
+            ->whereNotNull('v.external_txn_id')
+            ->where(function ($query) {
+                $query->whereIn('v.status', [
+                    'active',
+                    'partially_redeemed',
+                    'fully_redeemed',
+                ])->orWhere(function ($cancelled) {
+                    $cancelled->where('v.status', 'cancelled')
+                        ->where('v.transaction_status', 'SUCCESSFUL');
+                });
+            })
+            ->whereNotExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('customer_voucher_batch_items as bi')
+                    ->whereColumn('bi.customer_voucher_id', 'v.id');
+            })
+            ->whereNotExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('bulk_order_items as boi')
+                    ->whereColumn('boi.customer_voucher_id', 'v.id');
+            });
+        if ($this->merchantId !== null) {
+            $individualQuery->where('v.merchant_id', $this->merchantId);
+        }
+        $individual = $individualQuery->selectRaw('COUNT(DISTINCT v.id) AS row_count')->first();
+
+        return [
+            'individual_vouchers' => [
+                'count' => (int) ($individual->row_count ?? 0),
+                'collected_amount' => null,
+                'face_value' => null,
+            ],
+            'group_vouchers' => [
+                'count' => (int) ($batch->row_count ?? 0),
+                'collected_amount' => self::money($batch->collected_sum ?? null),
+                'face_value' => self::money($batch->face_sum ?? null),
+            ],
+            'corporate_bulk' => [
+                'count' => (int) ($bulk->row_count ?? 0),
+                'collected_amount' => (int) ($bulk->collected_present ?? 0) > 0 ? self::money($bulk->collected_sum) : null,
+                'face_value' => self::money($bulk->face_sum ?? null),
+            ],
+            'topups' => [
+                'count' => (int) ($topup->row_count ?? 0),
+                'collected_amount' => self::money($topup->collected_sum ?? null),
+                'face_value' => null,
+            ],
+        ];
     }
 
     /**

@@ -111,15 +111,23 @@ final class BulkTemplateWorkbook
         $active = $fields->where('is_active', true)->sortBy('display_order')->values();
         $columns = $this->columns($active, $categories, $validities, $merchants);
         $lists = $this->merchantLists($categories, $merchants);
-        $names = $this->definedNames($lists);
+        $customLists = $this->customOptionLists($columns);
+        $names = array_merge(
+            $this->definedNames($lists),
+            $this->customDefinedNames($customLists),
+        );
 
         $sheets = [
             'START HERE' => $this->instructions($version, $active, $categories, $validities, $merchants, $merchantScopeNote),
-            'Template' => $this->templateSheet($columns, $categories, $validities, $merchants),
+            'Template' => $this->templateSheet($columns, $categories, $validities, $merchants, $customLists),
             'Categories' => $this->categoriesSheet($categories),
             'Validities' => $this->validitiesSheet($validities),
             'Merchants' => $this->merchantsSheet($merchants, $lists),
         ];
+
+        if ($customLists !== []) {
+            $sheets['Custom Options'] = $this->customOptionsSheet($customLists);
+        }
 
         $tmp = tempnam(sys_get_temp_dir(), 'bulk-xlsx-');
         if ($tmp === false) {
@@ -182,6 +190,8 @@ final class BulkTemplateWorkbook
                 'label' => $header,
                 'header' => $header,
                 'required' => str_ends_with($header, ' *'),
+                'data_type' => (string) $field->data_type,
+                'options' => is_array($field->options) ? $field->options : [],
                 'examples' => [
                     $this->example($field, $categories, $validities, $merchants),
                 ],
@@ -330,7 +340,13 @@ final class BulkTemplateWorkbook
      * @param  list<array{id: int, validity_name: string, no_of_days: string, status: string}>  $validities
      * @param  list<array{merchant_id: int, merchant_code: string, merchant_name: string, status: string, eligible_category_ids: list<int>}>  $merchants
      */
-    private function templateSheet(array $columns, array $categories, array $validities, array $merchants): string
+    private function templateSheet(
+        array $columns,
+        array $categories,
+        array $validities,
+        array $merchants,
+        array $customLists,
+    ): string
     {
         $keys = array_column($columns, 'key');
         $headers = array_column($columns, 'header');
@@ -388,6 +404,29 @@ final class BulkTemplateWorkbook
                 'title' => 'Amount',
                 'prompt' => 'Enter a positive whole number of XAF.',
             ];
+        }
+
+        foreach ($columns as $index => $column) {
+            if (($column['data_type'] ?? null) !== BulkTemplateField::TYPE_SELECT) {
+                continue;
+            }
+
+            $fieldKey = (string) $column['key'];
+            $rangeName = $this->customOptionRangeName($fieldKey);
+
+            if (! isset($customLists[$rangeName])) {
+                continue;
+            }
+
+            $columnLetter = $this->letters((int) $index);
+
+            $validations[] = $this->listRule(
+                $columnLetter.$firstDataRow.':'.$columnLetter.'501',
+                $rangeName,
+                (string) ($column['label'] ?? $fieldKey),
+                'Choose a configured option from the dropdown.',
+                false,
+            );
         }
 
         $widths = array_map(static function (string $header): int {
@@ -500,6 +539,122 @@ final class BulkTemplateWorkbook
         }
 
         return $this->sheet($rows, [], 'A1:E'.$directoryLast, 1, $widths);
+    }
+
+    /**
+     * Build one lookup column for every custom select field.
+     *
+     * @param list<array> $columns
+     * @return array<string, array{field_key: string, label: string, letter: string, options: list<string>}>
+     */
+    private function customOptionLists(array $columns): array
+    {
+        $lists = [];
+        $columnIndex = 0;
+
+        foreach ($columns as $column) {
+            if (($column['data_type'] ?? null) !== BulkTemplateField::TYPE_SELECT) {
+                continue;
+            }
+
+            $fieldKey = (string) ($column['key'] ?? '');
+            if ($fieldKey === '') {
+                continue;
+            }
+
+            $options = array_values(array_unique(array_filter(
+                array_map(
+                    static fn ($value): string => trim((string) $value),
+                    $column['options'] ?? [],
+                ),
+                static fn (string $value): bool => $value !== '',
+            )));
+
+            if ($options === []) {
+                continue;
+            }
+
+            $rangeName = $this->customOptionRangeName($fieldKey);
+
+            $lists[$rangeName] = [
+                'field_key' => $fieldKey,
+                'label' => (string) ($column['label'] ?? $fieldKey),
+                'letter' => $this->letters($columnIndex),
+                'options' => $options,
+            ];
+
+            $columnIndex++;
+        }
+
+        return $lists;
+    }
+
+    private function customOptionRangeName(string $fieldKey): string
+    {
+        return 'Field_'.preg_replace('/[^A-Za-z0-9_]/', '_', $fieldKey);
+    }
+
+    /**
+     * @param array<string, array{field_key: string, label: string, letter: string, options: list<string>}> $lists
+     * @return list<array{name: string, ref: string}>
+     */
+    private function customDefinedNames(array $lists): array
+    {
+        $names = [];
+
+        foreach ($lists as $rangeName => $column) {
+            $lastRow = count($column['options']) + 1;
+
+            $names[] = [
+                'name' => $rangeName,
+                'ref' => "'Custom Options'!$".$column['letter'].'$2:$'.$column['letter'].'$'.$lastRow,
+            ];
+        }
+
+        return $names;
+    }
+
+    /**
+     * @param array<string, array{field_key: string, label: string, letter: string, options: list<string>}> $lists
+     */
+    private function customOptionsSheet(array $lists): string
+    {
+        $headers = [];
+        foreach ($lists as $column) {
+            $headers[] = $column['label'];
+        }
+
+        $rows = [$this->styledRow($headers, 1)];
+        $depth = 0;
+
+        foreach ($lists as $column) {
+            $depth = max($depth, count($column['options']));
+        }
+
+        for ($rowIndex = 0; $rowIndex < $depth; $rowIndex++) {
+            $values = [];
+
+            foreach ($lists as $column) {
+                $values[] = $column['options'][$rowIndex] ?? '';
+            }
+
+            $rows[] = $this->styledRow($values, 0);
+        }
+
+        $widths = array_map(
+            static fn (string $header): int => max(18, min(40, strlen($header) + 4)),
+            $headers,
+        );
+
+        $lastColumn = $this->letters(max(count($headers) - 1, 0));
+
+        return $this->sheet(
+            $rows,
+            [],
+            'A1:'.$lastColumn.'1',
+            1,
+            $widths,
+        );
     }
 
     /**

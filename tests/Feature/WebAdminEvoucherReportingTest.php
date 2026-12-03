@@ -81,6 +81,10 @@ class WebAdminEvoucherReportingTest extends TestCase
 
     public function test_feature_is_disabled_by_default_and_guard_fails_closed(): void
     {
+        // Isolate the guard test from staging's runtime feature-flag settings.
+        config(['web_admin_reporting.enabled' => false]);
+        config(['web_admin_reporting.allow_route_override' => false]);
+
         $this->assertFalse(config('web_admin_reporting.enabled'));
         $this->assertFalse(config('web_admin_reporting.allow_route_override'));
 
@@ -214,7 +218,7 @@ class WebAdminEvoucherReportingTest extends TestCase
                     'period' => ['from', 'to', 'timezone', 'granularity'],
                     'supported_filters',
                     'summary' => ['total_vouchers', 'purchased', 'active', 'pending', 'partially_redeemed', 'fully_redeemed', 'redeemed', 'cancelled', 'expired', 'failed'],
-                    'financial' => ['voucher_value', 'purchase_fees', 'total_collected', 'redeemed_value', 'payout_value', 'refunded_value', 'cancellation_fees', 'remaining_value', 'fees'],
+                    'financial' => ['voucher_value', 'purchase_fees', 'total_collected', 'redeemed_value', 'payout_value', 'refunded_value', 'verified_channel_collections' => ['individual_vouchers' => ['count', 'collected_amount', 'face_value'], 'group_vouchers' => ['count', 'collected_amount', 'face_value'], 'corporate_bulk' => ['count', 'collected_amount', 'face_value'], 'topups' => ['count', 'collected_amount', 'face_value']], 'cancellation_fees', 'remaining_value', 'fees'],
                     'lifecycle' => ['purchase', 'collection', 'active', 'partial_redemption', 'full_redemption', 'payout', 'cancellation', 'expiry', 'refund'],
                     'trends' => ['collection', 'redemptions'],
                     'attention',
@@ -248,19 +252,25 @@ class WebAdminEvoucherReportingTest extends TestCase
             'total_collected' => null,
             'redeemed_value' => 1505,
             'payout_value' => null,
-            'refunded_value' => 1250.5,
+            'refunded_value' => 0,
+            'verified_channel_collections' => [
+                'individual_vouchers' => ['count' => 5, 'collected_amount' => null, 'face_value' => null],
+                'group_vouchers' => ['count' => 0, 'collected_amount' => null, 'face_value' => null],
+                'corporate_bulk' => ['count' => 0, 'collected_amount' => null, 'face_value' => null],
+                'topups' => ['count' => 0, 'collected_amount' => null, 'face_value' => null],
+            ],
             'cancellation_fees' => null,
             'remaining_value' => null,
             'fees' => null,
         ], $response->json('data.financial'));
 
         $response
-            ->assertJsonPath('data.lifecycle.purchase', ['count' => 11, 'value' => null])
+            ->assertJsonPath('data.lifecycle.purchase', ['count' => null, 'value' => null])
             ->assertJsonPath('data.lifecycle.collection', ['count' => null, 'value' => null])
             ->assertJsonPath('data.lifecycle.full_redemption', ['count' => 1, 'value' => null])
             ->assertJsonPath('data.lifecycle.payout', ['count' => 2, 'value' => null])
             ->assertJsonPath('data.lifecycle.expiry', ['count' => null, 'value' => null])
-            ->assertJsonPath('data.lifecycle.refund', ['count' => 2, 'value' => 1250.5])
+            ->assertJsonPath('data.lifecycle.refund', ['count' => 0, 'value' => 0])
             ->assertJsonPath('data.trends.collection', null)
             ->assertJsonPath('data.trends.redemptions', [['date' => '2026-10-01', 'value' => 1505]]);
 
@@ -287,6 +297,7 @@ class WebAdminEvoucherReportingTest extends TestCase
         );
 
         $this->assertArrayHasKey('summary.purchased', $response->json('meta.unavailable_metrics'));
+        $this->assertArrayHasKey('lifecycle.purchase', $response->json('meta.unavailable_metrics'));
         $this->assertArrayHasKey('financial.remaining_value', $response->json('meta.unavailable_metrics'));
         $this->assertArrayHasKey('financial.redeemed_value', $response->json('meta.provisional_metrics'));
     }
@@ -348,7 +359,7 @@ class WebAdminEvoucherReportingTest extends TestCase
         $this->assertSame('unclassified', $purchases['mystery']['lifecycle']);
 
         $refund = $rows->firstWhere('event', 'REFUND');
-        $this->assertSame('completed', $refund['outcome']);
+        $this->assertSame('unverified', $refund['outcome']);
         $this->assertSame('refund', $refund['lifecycle']);
     }
 
@@ -550,7 +561,7 @@ class WebAdminEvoucherReportingTest extends TestCase
         $this->forgetGuards();
         $this->withToken($token)->getJson('/api/v1/admin/evoucher/activity?from=2026-10-01&to=2026-10-01&search=RDM-1')->assertOk();
 
-        $reporting = array_filter($queries, fn ($sql) => preg_match('/customer_vouchers|voucher_redemptions|voucher_refunds/', $sql) === 1);
+        $reporting = array_filter($queries, fn ($sql) => preg_match('/customer_vouchers|voucher_redemptions|voucher_refunds|customer_payment_attempts|customer_voucher_batches|bulk_order_payments|bulk_orders|customer_voucher_topups|customer_voucher_batch_items|bulk_order_items/', $sql) === 1);
         $this->assertNotEmpty($reporting);
         foreach ($reporting as $sql) {
             $this->assertStringStartsWith('select', $sql);
@@ -581,6 +592,119 @@ class WebAdminEvoucherReportingTest extends TestCase
                 $this->assertStringNotContainsString($secret, $body);
             }
         }
+    }
+
+    public function test_verified_collection_channels_are_separate_and_count_payments_once(): void
+    {
+        $this->seedStagingFixture('2026-10-01 10:00:00');
+        $voucherId = DB::table('customer_vouchers')->where('voucher_code', 'CV-1')->value('id');
+
+        $attemptId = DB::table('customer_payment_attempts')->insertGetId([
+            'direction' => 'COLLECTION', 'status' => 'SUCCEEDED', 'amount' => 206, 'completed_at' => '2026-10-01 10:05:00',
+            'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        DB::table('customer_voucher_batches')->insert([
+            'payment_attempt_id' => $attemptId, 'state' => 'issued', 'merchant_id' => null,
+            'aggregate_amount' => 206, 'voucher_amount' => 100, 'recipient_count' => 2, 'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        // A successful attempt without an issued batch must not count.
+        $pendingBatchAttempt = DB::table('customer_payment_attempts')->insertGetId([
+            'direction' => 'COLLECTION', 'status' => 'SUCCEEDED', 'amount' => 999, 'completed_at' => '2026-10-01 10:05:00',
+            'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        DB::table('customer_voucher_batches')->insert([
+            'payment_attempt_id' => $pendingBatchAttempt, 'state' => 'pending', 'merchant_id' => null,
+            'aggregate_amount' => 999, 'voucher_amount' => 100, 'recipient_count' => 10, 'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+
+        $orderId = DB::table('bulk_orders')->insertGetId([
+            'merchant_id' => null, 'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        DB::table('bulk_order_payments')->insert([
+            'bulk_order_id' => $orderId, 'state' => 'confirmed', 'provider_amount' => 515,
+            'face_total' => 500, 'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        DB::table('bulk_order_payments')->insert([
+            'bulk_order_id' => $orderId + 1, 'state' => 'pending', 'provider_amount' => 1000,
+            'face_total' => 1000, 'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        DB::table('customer_voucher_topups')->insert([
+            'customer_voucher_id' => $voucherId, 'amount' => 50, 'status' => 'SUCCEEDED',
+            'completed_at' => '2026-10-01 11:00:00', 'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 11:00:00',
+        ]);
+        DB::table('customer_voucher_topups')->insert([
+            'customer_voucher_id' => $voucherId, 'amount' => 75, 'status' => 'PENDING',
+            'completed_at' => null, 'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+
+        $this->dashboard(['from' => '2026-10-01', 'to' => '2026-10-01'])
+            ->assertOk()
+            ->assertJsonPath('data.financial.total_collected', null)
+            ->assertJsonPath('data.financial.verified_channel_collections.group_vouchers.count', 1)
+            ->assertJsonPath('data.financial.verified_channel_collections.group_vouchers.collected_amount', 206)
+            ->assertJsonPath('data.financial.verified_channel_collections.corporate_bulk.count', 1)
+            ->assertJsonPath('data.financial.verified_channel_collections.corporate_bulk.collected_amount', 515)
+            ->assertJsonPath('data.financial.verified_channel_collections.corporate_bulk.face_value', 500)
+            ->assertJsonPath('data.financial.verified_channel_collections.topups.count', 1)
+            ->assertJsonPath('data.financial.verified_channel_collections.topups.collected_amount', 50);
+    }
+
+    public function test_individual_voucher_channel_is_unavailable_without_authoritative_purchase_payment_link(): void
+    {
+        $this->seedStagingFixture('2026-10-01 10:00:00');
+
+        // Even apparently successful transaction_status values cannot establish
+        // individual collections: redemption overwrites the field and payment references
+        // are not reliably linked to an individual voucher.
+        $groupVoucherId = DB::table('customer_vouchers')->where('voucher_code', 'CV-2')->value('id');
+        $bulkVoucherId = DB::table('customer_vouchers')->where('voucher_code', 'CV-5')->value('id');
+        DB::table('customer_voucher_batch_items')->insert([
+            'customer_voucher_id' => $groupVoucherId,
+            'created_at' => '2026-10-01 10:00:00',
+            'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        DB::table('bulk_order_items')->insert([
+            'customer_voucher_id' => $bulkVoucherId,
+            'created_at' => '2026-10-01 10:00:00',
+            'updated_at' => '2026-10-01 10:00:00',
+        ]);
+
+        // Airtel's individual success marker is SUCCESS; MTN uses SUCCESSFUL.
+        // Neither marker is sufficient evidence of an attributable collection.
+        $this->voucher('active', 'active', 'SUCCESS', '2026-10-01 12:00:00', 75);
+        $this->voucher('active', 'active', 'SUCCESSFUL', '2026-10-01 13:00:00', 125);
+
+        $this->dashboard(['from' => '2026-10-01', 'to' => '2026-10-01'])
+            ->assertOk()
+            ->assertJsonPath('data.financial.verified_channel_collections.individual_vouchers.count', 5)
+            ->assertJsonPath('data.financial.verified_channel_collections.individual_vouchers.collected_amount', null)
+            ->assertJsonPath('data.financial.verified_channel_collections.individual_vouchers.face_value', null)
+            ->assertJsonPath('data.financial.total_collected', null)
+            ->assertJsonFragment([
+                'financial.verified_channel_collections.individual_vouchers' => 'Unavailable: individual purchase rows have no authoritative purchase-to-payment link. transaction_status is overwritten by redemption, voucher amount is a mutable balance, and external transaction references can be shared across multiple vouchers.',
+            ]);
+    }
+
+    public function test_refund_reporting_uses_writer_outcomes_and_does_not_promote_legacy_completed(): void
+    {
+        $this->seedStagingFixture('2026-10-01 10:00:00');
+        DB::table('voucher_refunds')->insert([
+            'voucher_code' => 'RF-OK', 'amount' => 40, 'status' => 'PAYOUT SUCCESSFUL',
+            'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        DB::table('voucher_refunds')->insert([
+            'voucher_code' => 'RF-FAIL', 'amount' => 20, 'status' => 'PAYOUT FAILED',
+            'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+        DB::table('voucher_refunds')->insert([
+            'voucher_code' => 'RF-OLD', 'amount' => 10, 'status' => 'completed',
+            'created_at' => '2026-10-01 10:00:00', 'updated_at' => '2026-10-01 10:00:00',
+        ]);
+
+        $this->dashboard(['from' => '2026-10-01', 'to' => '2026-10-01'])
+            ->assertOk()
+            ->assertJsonPath('data.financial.refunded_value', 40)
+            ->assertJsonPath('data.lifecycle.refund.count', 1);
     }
 
     private function dashboard(array $query = []): TestResponse
@@ -883,6 +1007,55 @@ class WebAdminEvoucherReportingTest extends TestCase
             $table->string('txn_id')->nullable();
             $table->string('ext_id')->nullable();
             $table->string('status')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('customer_payment_attempts', function (Blueprint $table) {
+            $table->id();
+            $table->string('direction')->default('COLLECTION');
+            $table->string('status');
+            $table->decimal('amount', 15, 2);
+            $table->timestamp('completed_at')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('customer_voucher_batches', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('payment_attempt_id')->nullable();
+            $table->string('state');
+            $table->string('merchant_id')->nullable();
+            $table->decimal('aggregate_amount', 14, 2);
+            $table->unsignedInteger('voucher_amount')->default(0);
+            $table->unsignedInteger('recipient_count')->default(0);
+            $table->timestamps();
+        });
+        Schema::create('bulk_orders', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('merchant_id')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('bulk_order_payments', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('bulk_order_id');
+            $table->string('state');
+            $table->unsignedInteger('provider_amount')->nullable();
+            $table->unsignedInteger('face_total');
+            $table->timestamps();
+        });
+        Schema::create('customer_voucher_topups', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('customer_voucher_id');
+            $table->decimal('amount', 10, 2);
+            $table->string('status');
+            $table->timestamp('completed_at')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('customer_voucher_batch_items', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('customer_voucher_id')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('bulk_order_items', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('customer_voucher_id')->nullable();
             $table->timestamps();
         });
     }

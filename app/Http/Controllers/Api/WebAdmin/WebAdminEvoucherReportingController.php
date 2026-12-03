@@ -40,10 +40,12 @@ class WebAdminEvoucherReportingController extends Controller
 
     private const UNAVAILABLE_METRICS = [
         'summary.purchased' => 'No authoritative purchase-success flag: transaction_status is overwritten with redemption text.',
+        'lifecycle.purchase' => 'No authoritative purchase-success flag; total voucher rows include failed, pending and other non-purchase outcomes.',
         'summary.expired' => 'customer_vouchers.status has no expired value; current_state "expired" overlaps status "cancelled" and is unverified.',
         'financial.voucher_value' => 'amount may be a running balance; initial_amount was backfilled from amount in 2026 and is not certified as face value.',
         'financial.purchase_fees' => 'Stored fee columns are uncertified; see breakdowns.stored_fees.',
         'financial.total_collected' => 'No stored collected amount; it is not reconstructed from face value plus fees.',
+        'financial.verified_channel_collections.individual_vouchers' => 'Unavailable: individual purchase rows have no authoritative purchase-to-payment link. transaction_status is overwritten by redemption, voucher amount is a mutable balance, and external transaction references can be shared across multiple vouchers.',
         'financial.payout_value' => 'Net payout amount is not stored per redemption.',
         'financial.cancellation_fees' => 'No stored cancellation fee.',
         'financial.remaining_value' => 'No authoritative outstanding balance calculation on Staging.',
@@ -56,11 +58,12 @@ class WebAdminEvoucherReportingController extends Controller
     private const PROVISIONAL_METRICS = [
         'summary.cancelled' => 'Literal status "cancelled"; may include expiry refunds.',
         'financial.redeemed_value' => 'Sum of voucher_redemptions.amount with status "PAYOUT SUCCESSFUL"; gross of fees.',
-        'financial.refunded_value' => 'Sum of voucher_refunds.amount with status "completed", the only observed refund status.',
+        'financial.refunded_value' => 'Sum of voucher_refunds.amount with status PAYOUT SUCCESSFUL; historical completed rows remain unverified.',
         'lifecycle.payout' => 'Count of voucher_redemptions with status "PAYOUT SUCCESSFUL".',
         'lifecycle.cancellation' => 'Literal status "cancelled"; may include expiry refunds.',
-        'lifecycle.refund' => 'voucher_refunds with status "completed".',
+        'lifecycle.refund' => 'voucher_refunds with status PAYOUT SUCCESSFUL; historical completed rows remain unverified.',
         'trends.redemptions' => 'Daily sum of voucher_redemptions.amount with status "PAYOUT SUCCESSFUL".',
+        'financial.verified_channel_collections' => 'Group, corporate bulk and top-up channels are reported separately from their linked successful payment records. These channels are not a complete platform total; individual voucher collections remain unavailable.',
     ];
 
     public function dashboard(Request $request): JsonResponse
