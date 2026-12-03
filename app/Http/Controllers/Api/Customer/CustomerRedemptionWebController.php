@@ -134,8 +134,30 @@ class CustomerRedemptionWebController extends Controller
                 ? WebCustomerPurchaseEnvelope::argument($payload, 'redeem_voucher_by_customer_result')
                 : null;
 
+            $redemptionId = is_array($payload)
+                ? WebCustomerPurchaseEnvelope::argument($payload, 'redemption_id')
+                : null;
+
             if ($result === 'REDEEMED' || $result === 'PARTIALLY_REDEEMED') {
-                return $this->acceptedRedemption($voucher, (int) $validated['amount'], $result);
+                if (!is_numeric($redemptionId) || (int) $redemptionId < 1) {
+                    Log::error('Customer redemption accepted by legacy flow but redemption ID was missing.', [
+                        'voucher_id' => $voucher->id,
+                        'result' => $result,
+                    ]);
+
+                    return RestApi::error(
+                        'The redemption was submitted but its reference could not be confirmed. Check redemption history before retrying.',
+                        503,
+                        'REDEMPTION_OUTCOME_UNKNOWN'
+                    );
+                }
+
+                return $this->acceptedRedemption(
+                    $voucher,
+                    (int) $validated['amount'],
+                    $result,
+                    (int) $redemptionId
+                );
             }
 
             if ($result === 'FAILED') {
@@ -199,10 +221,11 @@ class CustomerRedemptionWebController extends Controller
      * Reports the redemption row staging created. The payout outcome is read
      * from that row only; a REDEEMED result is not payout confirmation.
      */
-    private function acceptedRedemption(CustomerVoucher $voucher, int $amount, string $result): JsonResponse
+    private function acceptedRedemption(CustomerVoucher $voucher, int $amount, string $result, int $redemptionId): JsonResponse
     {
         return RestApi::success([
             'voucher_id' => $voucher->id,
+            'redemption_id' => $redemptionId,
             'amount' => $amount,
             'redemption_type' => match ($result) {
                 'REDEEMED' => 'full',

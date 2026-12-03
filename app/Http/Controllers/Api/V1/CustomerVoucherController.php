@@ -550,7 +550,7 @@ if (
         $agentMsisdn = $agent->msisdn;
         $newVoucherCode = $amount < $voucher->amount ? $this->generateUniqueVoucherCode() : null;
 
-        VoucherRedemption::create([
+        $redemption = VoucherRedemption::create([
             'voucher_name' => $voucher->voucher_name,
             'voucher_id' => $voucher->voucher_id,
             'voucher_code' => $voucher->voucher_code,
@@ -677,6 +677,7 @@ if (
         $response = [
             'arguments' => [
                 ['key' => ['value' => 'redeem_voucher_by_customer_result'], 'value' => ['value' => 'REDEEMED']],
+                ['key' => ['value' => 'redemption_id'], 'value' => ['value' => (string) $redemption->id]],
                 ['key' => ['value' => 'success_message'], 'value' => ['value' => 'Bon Mambopay encaissé avec succès']],
                 ['key' => ['value' => 'voucher_name'], 'value' => ['value' => $voucher->voucher_name]],
                 ['key' => ['value' => 'new_voucher_code'], 'value' => ['value' => $newVoucherCode]],
@@ -737,6 +738,7 @@ if (
         $response = [
             'arguments' => [
                 ['key' => ['value' => 'redeem_voucher_by_customer_result'], 'value' => ['value' => 'PARTIALLY_REDEEMED']],
+                ['key' => ['value' => 'redemption_id'], 'value' => ['value' => (string) $redemption->id]],
                 ['key' => ['value' => 'success_message'], 'value' => ['value' => 'Bon Mambopay encaissé avec succès']],
                 ['key' => ['value' => 'voucher_name'], 'value' => ['value' => $voucher->voucher_name]],
                 ['key' => ['value' => 'new_voucher_code'], 'value' => ['value' => $newVoucherCode]],

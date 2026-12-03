@@ -140,7 +140,8 @@ class AdminRoleController extends Controller
 
     public function show(int $id)
     {
-        $role = $this->roleQuery()->where('roles.id', $id)->firstOrFail();
+        $role = $this->roleQuery()->where('roles.id', $id)->first();
+        abort_if($role === null, 404, 'Role not found.');
         return response()->json([
             'success' => true, 'data' => $this->roleData($role),
             'message' => 'Role retrieved.', 'meta' => null,
@@ -182,8 +183,13 @@ class AdminRoleController extends Controller
     public function update(Request $request, int $id)
     {
         $this->writeGuard($request);
-        $role = $this->roleQuery()->where('roles.id', $id)->firstOrFail();
-        abort_if((bool) $role->is_protected, 403);
+        $role = $this->roleQuery()->where('roles.id', $id)->first();
+        abort_if($role === null, 404, 'Role not found.');
+        abort_if(
+            ($role->slug ?? null) === \App\Support\RoleCatalog::SUPER_ADMIN,
+            403,
+            'The super_admin role cannot be modified.'
+        );
         $data = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:50', Rule::unique('roles', 'name')->ignore($id)],
             'description' => ['sometimes', 'nullable', 'string', 'max:2000'],
@@ -201,8 +207,13 @@ class AdminRoleController extends Controller
     public function updateCapabilities(Request $request, int $id)
     {
         $this->writeGuard($request);
-        $role = $this->roleQuery()->where('roles.id', $id)->firstOrFail();
-        abort_if((bool) $role->is_protected, 403);
+        $role = $this->roleQuery()->where('roles.id', $id)->first();
+        abort_if($role === null, 404, 'Role not found.');
+        abort_if(
+            ($role->slug ?? null) === \App\Support\RoleCatalog::SUPER_ADMIN,
+            403,
+            'The super_admin role cannot be modified.'
+        );
         $data = $request->validate([
             'capabilities' => ['required', 'array'],
             'capabilities.*' => ['required', 'string', 'distinct'],
@@ -218,7 +229,8 @@ class AdminRoleController extends Controller
     public function destroy(Request $request, int $id)
     {
         $this->writeGuard($request);
-        $role = $this->roleQuery()->where('roles.id', $id)->firstOrFail();
+        $role = $this->roleQuery()->where('roles.id', $id)->first();
+        abort_if($role === null, 404, 'Role not found.');
         abort_if((bool) $role->is_system || (bool) $role->is_protected, 403);
         if (DB::table('users')->where('role_id', $id)->exists()) {
             throw ValidationException::withMessages([

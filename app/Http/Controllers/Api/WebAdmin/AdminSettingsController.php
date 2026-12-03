@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api\WebAdmin;
 
 use App\Http\Controllers\Controller;
+use App\Support\Capabilities;
+use App\Support\PermissionRegistry;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -19,10 +21,19 @@ class AdminSettingsController extends Controller
         'social_x_url', 'social_youtube_url',
     ];
 
+    private function viewGuard(Request $request): void
+    {
+        abort_unless(
+            PermissionRegistry::has($request->user(), Capabilities::SETTINGS_VIEW),
+            403
+        );
+    }
+
     private function writeGuard(Request $request): void
     {
         abort_unless(
-            $request->user()?->user_type === config('web_admin_auth.super_admin_user_type', 'super_admin'),
+            $request->user()?->user_type === config('web_admin_auth.super_admin_user_type', 'super_admin')
+            && PermissionRegistry::has($request->user(), Capabilities::SETTINGS_UPDATE),
             403
         );
     }
@@ -37,8 +48,10 @@ class AdminSettingsController extends Controller
         return $result;
     }
 
-    public function show()
+    public function show(Request $request)
     {
+        $this->viewGuard($request);
+
         return response()->json([
             'success' => true, 'data' => $this->values(),
             'message' => 'Settings retrieved.', 'meta' => null,
@@ -83,14 +96,19 @@ class AdminSettingsController extends Controller
 
         DB::transaction(function () use ($data): void {
             foreach ($data as $name => $value) {
+                // Laravel converts empty strings to null before validation.
+                // The settings.value column is NOT NULL, so persist empty
+                // optional settings as empty strings instead of SQL NULL.
+                $storedValue = $value ?? '';
+
                 $existing = DB::table('settings')->where('name', $name)->first(['id']);
                 if ($existing) {
                     DB::table('settings')->where('id', $existing->id)->update([
-                        'value' => $value, 'updated_at' => now(),
+                        'value' => $storedValue, 'updated_at' => now(),
                     ]);
                 } else {
                     DB::table('settings')->insert([
-                        'name' => $name, 'value' => $value,
+                        'name' => $name, 'value' => $storedValue,
                         'created_at' => now(), 'updated_at' => now(),
                     ]);
                 }
@@ -106,6 +124,6 @@ class AdminSettingsController extends Controller
             Cache::forget($key);
         }
 
-        return $this->show();
+        return $this->show($request);
     }
 }

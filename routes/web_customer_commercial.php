@@ -118,6 +118,34 @@ Route::middleware(\App\Http\Middleware\AuthenticateWebCustomerToken::class)
 
 /*
 |--------------------------------------------------------------------------
+| Individual Customer Redemption History Web Adapter
+|--------------------------------------------------------------------------
+| Recipient-owned redemption history reads only.
+| Existing redemption creation and settlement routes are unchanged.
+|--------------------------------------------------------------------------
+*/
+
+Route::middleware(AuthenticateWebCustomerToken::class)
+    ->prefix('v1/customer')
+    ->group(function () {
+        Route::get('redemptions', [
+            \App\Http\Controllers\Api\Customer\CustomerRedemptionHistoryController::class,
+            'index',
+        ]);
+
+        Route::get('redemptions/{id}', [
+            \App\Http\Controllers\Api\Customer\CustomerRedemptionHistoryController::class,
+            'show',
+        ])->whereNumber('id');
+
+        Route::get('vouchers/{voucherId}/redemptions', [
+            \App\Http\Controllers\Api\Customer\CustomerRedemptionHistoryController::class,
+            'indexForVoucher',
+        ])->whereNumber('voucherId');
+    });
+
+/*
+|--------------------------------------------------------------------------
 | Individual Customer Voucher Top-Up Web Adapter
 |--------------------------------------------------------------------------
 */

@@ -9,6 +9,14 @@ class Customer extends Model
 {
     use HasFactory;
 
+    /**
+     * Never expose customer authentication credentials in serialized API responses.
+     * Internal authentication code can still access the attribute directly.
+     */
+    protected $hidden = [
+        'passcode',
+    ];
+
     public const STATUS_ACTIVE = 'active';
     
     protected $fillable = [

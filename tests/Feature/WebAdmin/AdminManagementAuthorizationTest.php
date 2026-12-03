@@ -68,10 +68,30 @@ class AdminManagementAuthorizationTest extends TestCase
         $this->putJson('/api/v1/settings', ['company_name' => 'Changed'])->assertForbidden();
     }
 
+    public function test_super_admin_can_read_and_update_settings(): void
+    {
+        Sanctum::actingAs($this->makeUser('super_admin'));
+
+        $this->getJson('/api/v1/settings')
+            ->assertOk()
+            ->assertJsonStructure(['data']);
+
+        $this->putJson('/api/v1/settings', [
+            'company_name' => 'Authorization Test Company',
+        ])->assertOk()
+            ->assertJsonPath('data.company_name', 'Authorization Test Company');
+
+        $this->assertSame(
+            'Authorization Test Company',
+            DB::table('settings')->where('name', 'company_name')->value('value')
+        );
+    }
+
     public function test_inactive_admin_cannot_read_management_data(): void
     {
         Sanctum::actingAs($this->makeUser('admin', ['status' => 0]));
         $this->getJson('/api/v1/users')->assertForbidden();
+        $this->getJson('/api/v1/settings')->assertForbidden();
     }
 
     public function test_non_admin_staff_cannot_enter_management_api(): void
@@ -116,6 +136,121 @@ class AdminManagementAuthorizationTest extends TestCase
         ])->assertUnprocessable();
 
         $this->deleteJson('/api/v1/roles/'.$roleId)->assertForbidden();
+    }
+
+
+    public function test_super_admin_can_edit_other_protected_role_metadata_and_capabilities(): void
+    {
+        $roleId = DB::table('roles')->insertGetId([
+            'name' => 'Protected Operations',
+            'description' => 'Original description',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('web_admin_role_metadata')->insert([
+            'role_id' => $roleId,
+            'slug' => 'protected-operations',
+            'scope_type' => 'system',
+            'is_system' => false,
+            'is_protected' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        Sanctum::actingAs($this->makeUser('super_admin'));
+
+        $this->putJson('/api/v1/roles/'.$roleId, [
+            'name' => 'Protected Operations Updated',
+            'description' => 'Updated by Super Admin',
+        ])->assertOk()
+            ->assertJsonPath('data.name', 'Protected Operations Updated')
+            ->assertJsonPath('data.description', 'Updated by Super Admin');
+
+        $this->putJson('/api/v1/roles/'.$roleId.'/capabilities', [
+            'capabilities' => ['reports.view'],
+        ])->assertOk()
+            ->assertJsonPath('data.capabilities', ['reports.view']);
+
+        $this->assertDatabaseHas('roles', [
+            'id' => $roleId,
+            'name' => 'Protected Operations Updated',
+        ]);
+
+        $this->assertDatabaseHas('web_admin_role_capabilities', [
+            'role_id' => $roleId,
+            'capability' => 'reports.view',
+        ]);
+    }
+
+    public function test_super_admin_cannot_edit_super_admin_role_metadata_or_capabilities(): void
+    {
+        $roleId = DB::table('roles')->insertGetId([
+            'name' => 'Super Administrator',
+            'description' => 'Protected account role',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('web_admin_role_metadata')->insert([
+            'role_id' => $roleId,
+            'slug' => 'super_admin',
+            'scope_type' => 'system',
+            'is_system' => true,
+            'is_protected' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        Sanctum::actingAs($this->makeUser('super_admin'));
+
+        $this->putJson('/api/v1/roles/'.$roleId, [
+            'name' => 'Compromised Role',
+        ])->assertForbidden();
+
+        $this->putJson('/api/v1/roles/'.$roleId.'/capabilities', [
+            'capabilities' => ['reports.view'],
+        ])->assertForbidden();
+
+        $this->assertDatabaseHas('roles', [
+            'id' => $roleId,
+            'name' => 'Super Administrator',
+        ]);
+    }
+
+    public function test_non_super_admin_cannot_edit_protected_role_metadata_or_capabilities(): void
+    {
+        $roleId = DB::table('roles')->insertGetId([
+            'name' => 'Protected Finance',
+            'description' => 'Finance role',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('web_admin_role_metadata')->insert([
+            'role_id' => $roleId,
+            'slug' => 'protected-finance',
+            'scope_type' => 'system',
+            'is_system' => false,
+            'is_protected' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        Sanctum::actingAs($this->makeUser('admin'));
+
+        $this->putJson('/api/v1/roles/'.$roleId, [
+            'name' => 'Unauthorized Change',
+        ])->assertForbidden();
+
+        $this->putJson('/api/v1/roles/'.$roleId.'/capabilities', [
+            'capabilities' => ['reports.view'],
+        ])->assertForbidden();
+
+        $this->assertDatabaseHas('roles', [
+            'id' => $roleId,
+            'name' => 'Protected Finance',
+        ]);
     }
 
     public function test_metadata_capabilities_are_canonical_and_legacy_sacco_strings_are_inert(): void
